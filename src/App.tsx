@@ -1,0 +1,532 @@
+import React, { useCallback, useEffect, useState } from "react";
+import {
+  Camera,
+  CameraOff,
+  ChevronDown,
+  ChevronUp,
+  MessageCircle,
+  Mic,
+  MicOff,
+  PhoneOff,
+  RotateCcw,
+  Settings,
+  Smile,
+  SwitchCamera,
+  X,
+} from "lucide-react";
+import { MarinCanvas } from "./avatar/MarinCanvas";
+import { ChatDrawer } from "./components/ChatDrawer";
+import { SettingsModal } from "./components/SettingsModal";
+import { useMarinLive } from "./hooks/useMarinLive";
+import type {
+  AvatarEmotion,
+  AvatarGesture,
+  ChatMessage,
+  CompanionSettings,
+  MemoryNote,
+} from "./types";
+
+const SETTINGS_STORAGE_KEY = "kita_marin_settings_v2";
+const LEGACY_SETTINGS_KEY = "kita_marin_settings_v1";
+const MEMORY_STORAGE_KEY = "kita_marin_memory_v1";
+const CHAT_STORAGE_KEY = "kita_marin_chat_v1";
+
+const DEFAULT_SETTINGS: CompanionSettings = {
+  userName: "",
+  voiceName: "achernar",
+  memoryEnabled: true,
+  showSubtitles: true,
+  cameraAutoStream: true,
+  sceneTheme: "bedroom",
+  gestureIntensity: 1.0,
+};
+
+function loadJson<T>(key: string, fallback: T): T {
+  try {
+    const raw = localStorage.getItem(key);
+    if (!raw) return fallback;
+    return JSON.parse(raw) as T;
+  } catch {
+    return fallback;
+  }
+}
+
+function loadSettings(): CompanionSettings {
+  const v2 = loadJson<Partial<CompanionSettings> | null>(SETTINGS_STORAGE_KEY, null);
+  if (v2) {
+    return {
+      ...DEFAULT_SETTINGS,
+      ...v2,
+      sceneTheme:
+        (v2.sceneTheme as string) === "room" ? "bedroom" : v2.sceneTheme || DEFAULT_SETTINGS.sceneTheme,
+    };
+  }
+  const v1 = loadJson<Partial<CompanionSettings & { sceneTheme: string }> | null>(
+    LEGACY_SETTINGS_KEY,
+    null
+  );
+  if (v1) {
+    return {
+      ...DEFAULT_SETTINGS,
+      userName: v1.userName ?? "",
+      memoryEnabled: v1.memoryEnabled ?? true,
+      showSubtitles: v1.showSubtitles ?? true,
+      cameraAutoStream: v1.cameraAutoStream ?? true,
+      gestureIntensity: v1.gestureIntensity ?? 1.0,
+      voiceName: !v1.voiceName || v1.voiceName.toLowerCase() === "zephyr" ? "achernar" : v1.voiceName,
+      sceneTheme: "bedroom",
+    };
+  }
+  return DEFAULT_SETTINGS;
+}
+
+const EMOTION_OPTIONS: Array<{
+  id: AvatarEmotion;
+  gesture?: AvatarGesture;
+  label: string;
+}> = [
+  { id: "happy", gesture: "wave", label: "Wave" },
+  { id: "happy", gesture: "idle", label: "Smile" },
+  { id: "laughing", gesture: "laugh", label: "Laugh" },
+  { id: "blushing", gesture: "hide_face", label: "Blush" },
+  { id: "curious", gesture: "curious", label: "Curious" },
+  { id: "surprised", gesture: "surprised", label: "Surprised" },
+  { id: "sad", gesture: "idle", label: "Soft / Sad" },
+];
+
+export default function App() {
+  const [settings, setSettings] = useState<CompanionSettings>(() => loadSettings());
+
+  const [memoryNotes, setMemoryNotes] = useState<MemoryNote[]>(() =>
+    loadJson<MemoryNote[]>(MEMORY_STORAGE_KEY, [])
+  );
+
+  const [messages, setMessages] = useState<ChatMessage[]>(() => {
+    const saved = loadJson<ChatMessage[]>(CHAT_STORAGE_KEY, []);
+    if (saved.length > 0) return saved;
+    return [
+      {
+        id: "welcome-1",
+        role: "marin",
+        text: "Heyyy! I'm so happy you're here~ Tap the voice button whenever you wanna talk, or turn on your camera and show me what you're up to!",
+        timestamp: Date.now(),
+        emotion: "happy",
+      },
+    ];
+  });
+
+  const [chatOpen, setChatOpen] = useState(false);
+  const [settingsOpen, setSettingsOpen] = useState(false);
+  const [moodBarOpen, setMoodBarOpen] = useState(false);
+  const [hudHidden, setHudHidden] = useState(false);
+  const [modelUrl, setModelUrl] = useState("/models/marin_kitagawa.vrm");
+  const [customModelName, setCustomModelName] = useState<string | null>(null);
+  const [resetCameraSignal, setResetCameraSignal] = useState(0);
+
+  const handleUploadModelFile = useCallback((file: File) => {
+    const objectUrl = URL.createObjectURL(file);
+    setModelUrl((prev) => {
+      if (prev.startsWith("blob:")) URL.revokeObjectURL(prev);
+      return objectUrl;
+    });
+    setCustomModelName(file.name);
+  }, []);
+
+  const handleResetDefaultModel = useCallback(() => {
+    setModelUrl((prev) => {
+      if (prev.startsWith("blob:")) URL.revokeObjectURL(prev);
+      return "/models/marin_kitagawa.vrm";
+    });
+    setCustomModelName(null);
+  }, []);
+
+  useEffect(() => {
+    localStorage.setItem(SETTINGS_STORAGE_KEY, JSON.stringify(settings));
+  }, [settings]);
+
+  useEffect(() => {
+    localStorage.setItem(MEMORY_STORAGE_KEY, JSON.stringify(memoryNotes));
+  }, [memoryNotes]);
+
+  useEffect(() => {
+    if (settings.memoryEnabled) {
+      localStorage.setItem(CHAT_STORAGE_KEY, JSON.stringify(messages.slice(-60)));
+    }
+  }, [messages, settings.memoryEnabled]);
+
+  const handleUpdateSettings = useCallback((patch: Partial<CompanionSettings>) => {
+    setSettings((prev) => ({ ...prev, ...patch }));
+  }, []);
+
+  const handleAddMessage = useCallback((msg: ChatMessage) => {
+    setMessages((prev) => [...prev.slice(-79), msg]);
+  }, []);
+
+  const handleAddMemoryFacts = useCallback((facts: string[]) => {
+    setMemoryNotes((prev) => {
+      const existing = new Set(prev.map((n) => n.fact.toLowerCase()));
+      const additions: MemoryNote[] = [];
+      for (const f of facts) {
+        const clean = f.trim();
+        if (clean && !existing.has(clean.toLowerCase())) {
+          existing.add(clean.toLowerCase());
+          additions.push({
+            id: `mem-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+            fact: clean,
+            createdAt: new Date().toISOString(),
+          });
+        }
+      }
+      return [...prev, ...additions].slice(-30);
+    });
+  }, []);
+
+  const {
+    connectionState,
+    micActive,
+    cameraActive,
+    facingMode,
+    isSpeaking,
+    isTypingReply,
+    emotion,
+    setEmotion,
+    gesture,
+    triggerGesture,
+    liveSubtitle,
+    errorMessage,
+    setErrorMessage,
+    mouthOpenRef,
+    videoRef,
+    connectLive,
+    disconnectLive,
+    toggleMicMute,
+    toggleCamera,
+    flipCamera,
+    sendTextMessage,
+  } = useMarinLive({
+    settings,
+    memoryNotes,
+    messages,
+    onAddMessage: handleAddMessage,
+    onAddMemoryFacts: handleAddMemoryFacts,
+  });
+
+  // Keyboard shortcut 'H' for Zen mode toggle (when not typing in an input)
+  useEffect(() => {
+    const onKeyDown = (e: KeyboardEvent) => {
+      const tag = (e.target as HTMLElement)?.tagName;
+      if (tag === "INPUT" || tag === "TEXTAREA") return;
+      if (e.key.toLowerCase() === "h") {
+        setHudHidden((prev) => !prev);
+      }
+    };
+    window.addEventListener("keydown", onKeyDown);
+    return () => window.removeEventListener("keydown", onKeyDown);
+  }, []);
+
+  const isLiveConnected = connectionState === "connected";
+  const isConnecting = connectionState === "connecting";
+
+  const statusText = isConnecting
+    ? "Connecting voice"
+    : isLiveConnected
+    ? isSpeaking
+      ? "Speaking"
+      : micActive
+      ? "Listening"
+      : "Muted"
+    : "Ready";
+
+  return (
+    <div className="relative w-full h-[100dvh] overflow-hidden bg-[#100D1A]">
+      {/* Full-Viewport 3D Marin Avatar */}
+      <MarinCanvas
+        modelUrl={modelUrl}
+        emotion={emotion}
+        gesture={gesture}
+        mouthOpenRef={mouthOpenRef}
+        isSpeaking={isSpeaking}
+        isListening={isLiveConnected && micActive && !isSpeaking}
+        gestureIntensity={settings.gestureIntensity}
+        theme={settings.sceneTheme}
+        resetCameraSignal={resetCameraSignal}
+      />
+
+      {/* Top Bar (Compact single-row, solid/rgba backing without backdrop-blur over WebGL) */}
+      <header className="fixed top-0 inset-x-0 z-20 flex items-center justify-between px-4 py-2.5 pointer-events-none">
+        <div className="pointer-events-auto flex items-center gap-2.5 bg-[#1B1822]/88 text-[#FAF7F2] px-3.5 py-1.5 rounded-2xl shadow-lg border border-white/10">
+          <img
+            src="/assets/aistudio/WhatsApp_Image_2026-12-15_at_11.21.12_PM_dede53a9.jpeg"
+            alt="Marin Kitagawa"
+            className="w-7 h-7 rounded-full object-cover border border-rose-300/60 shrink-0"
+          />
+          <div className="flex items-center gap-2 text-xs whitespace-nowrap">
+            <span className="font-display font-bold tracking-tight text-sm text-white">
+              Kita
+            </span>
+            <span className="text-white/35" aria-hidden="true">
+              ·
+            </span>
+            <span className="text-stone-200 font-medium">Marin Kitagawa</span>
+            <span className="hidden sm:inline text-white/35" aria-hidden="true">
+              ·
+            </span>
+            <span className="hidden sm:inline text-rose-300">{statusText}</span>
+          </div>
+        </div>
+
+        <div className="pointer-events-auto flex items-center gap-1.5">
+          <button
+            type="button"
+            onClick={() => setResetCameraSignal((n) => n + 1)}
+            className="min-w-[44px] min-h-[44px] px-3 rounded-2xl bg-[#1B1822]/88 text-stone-200 hover:text-white border border-white/10 shadow-lg flex items-center justify-center gap-1.5 text-xs font-medium transition-colors"
+            aria-label="Reset camera view"
+            title="Reset camera view"
+          >
+            <RotateCcw className="w-4 h-4" />
+          </button>
+          <button
+            type="button"
+            onClick={() => setHudHidden((prev) => !prev)}
+            className="min-w-[44px] min-h-[44px] px-3 rounded-2xl bg-[#1B1822]/88 text-stone-200 hover:text-white border border-white/10 shadow-lg flex items-center justify-center gap-1.5 text-xs font-medium transition-colors"
+            aria-label={hudHidden ? "Show controls" : "Hide controls"}
+            title={hudHidden ? "Show controls (H)" : "Hide controls (H)"}
+          >
+            {hudHidden ? (
+              <ChevronUp className="w-4 h-4" />
+            ) : (
+              <ChevronDown className="w-4 h-4" />
+            )}
+            <span className="hidden sm:inline">
+              {hudHidden ? "Controls" : "Hide"}
+            </span>
+          </button>
+        </div>
+      </header>
+
+      {/* Camera Preview PiP (Only shown when camera permission granted and enabled) */}
+      {cameraActive && (
+        <div className="fixed top-16 right-4 z-20 w-28 h-36 sm:w-36 sm:h-48 rounded-2xl overflow-hidden bg-stone-900 border border-white/20 shadow-xl">
+          <video
+            ref={videoRef}
+            playsInline
+            muted
+            autoPlay
+            className={`w-full h-full object-cover ${
+              facingMode === "user" ? "-scale-x-100" : ""
+            }`}
+          />
+          <div className="absolute bottom-1.5 right-1.5 flex items-center gap-1">
+            <button
+              type="button"
+              onClick={flipCamera}
+              className="min-w-[36px] min-h-[36px] rounded-xl bg-black/65 text-white flex items-center justify-center hover:bg-black/80 transition-colors"
+              aria-label="Flip camera"
+              title="Switch front/back camera"
+            >
+              <SwitchCamera className="w-4 h-4" />
+            </button>
+          </div>
+        </div>
+      )}
+
+      {/* Error Toast */}
+      {errorMessage && (
+        <div className="fixed top-16 left-4 right-4 sm:left-1/2 sm:-translate-x-1/2 sm:max-w-md z-30 flex items-center justify-between gap-3 px-4 py-3 rounded-2xl bg-[#2B171D] text-rose-100 border border-rose-400/30 shadow-xl text-xs">
+          <span>{errorMessage}</span>
+          <button
+            type="button"
+            onClick={() => setErrorMessage(null)}
+            className="min-w-[32px] min-h-[32px] flex items-center justify-center rounded-lg hover:bg-white/10 shrink-0"
+            aria-label="Dismiss error"
+          >
+            <X className="w-4 h-4" />
+          </button>
+        </div>
+      )}
+
+      {/* Bottom Dock & Live Subtitles */}
+      <div
+        className={`fixed inset-x-0 bottom-0 z-20 flex flex-col items-center px-3 pb-[max(1rem,env(safe-area-inset-bottom))] transition-transform duration-300 ease-out pointer-events-none ${
+          hudHidden ? "translate-y-[120%]" : "translate-y-0"
+        }`}
+      >
+        {/* Live Captions */}
+        {settings.showSubtitles && liveSubtitle && (
+          <div className="pointer-events-auto mb-3 max-w-lg w-full px-4 py-2.5 rounded-2xl bg-[#1B1822]/90 text-[#FAF7F2] text-sm leading-relaxed text-center shadow-lg border border-white/10">
+            {liveSubtitle}
+          </div>
+        )}
+
+        {/* Mood / Expression Quick Bar */}
+        {moodBarOpen && (
+          <div className="pointer-events-auto mb-2.5 flex items-center gap-1 p-1.5 rounded-2xl bg-[#1B1822]/92 border border-white/12 shadow-xl overflow-x-auto max-w-[94vw]">
+            {EMOTION_OPTIONS.map((item) => {
+              const active =
+                emotion === item.id &&
+                (item.gesture ? gesture === item.gesture : true);
+              return (
+                <button
+                  key={`${item.id}-${item.label}`}
+                  type="button"
+                  onClick={() => {
+                    if (item.gesture && item.gesture !== "idle") {
+                      triggerGesture(item.gesture, item.id, 3800);
+                    } else {
+                      triggerGesture("idle", item.id);
+                    }
+                  }}
+                  className={`min-h-[38px] px-3 py-1.5 rounded-xl text-xs font-medium whitespace-nowrap shrink-0 transition-colors ${
+                    active
+                      ? "bg-rose-600 text-white"
+                      : "text-stone-300 hover:text-white hover:bg-white/10"
+                  }`}
+                >
+                  {item.label}
+                </button>
+              );
+            })}
+          </div>
+        )}
+
+        {/* Unified Bottom Control Dock */}
+        <div className="pointer-events-auto flex items-center gap-1.5 sm:gap-2 p-2 rounded-3xl bg-[#1B1822]/92 border border-white/12 shadow-2xl max-w-[94vw]">
+          {/* Voice Call / Mic Control */}
+          {!isLiveConnected ? (
+            <button
+              type="button"
+              onClick={connectLive}
+              disabled={isConnecting}
+              className="min-h-[46px] px-4 sm:px-5 rounded-2xl bg-rose-600 hover:bg-rose-500 disabled:opacity-60 text-white font-medium text-sm flex items-center gap-2 whitespace-nowrap shrink-0 transition-colors"
+            >
+              <Mic className="w-4 h-4 shrink-0" />
+              <span>{isConnecting ? "Connecting..." : "Talk to Marin"}</span>
+            </button>
+          ) : (
+            <>
+              <button
+                type="button"
+                onClick={toggleMicMute}
+                className={`min-w-[46px] min-h-[46px] px-3.5 rounded-2xl font-medium text-sm flex items-center justify-center gap-2 whitespace-nowrap shrink-0 transition-colors ${
+                  micActive
+                    ? "bg-rose-600 text-white hover:bg-rose-500"
+                    : "bg-stone-700 text-stone-200 hover:bg-stone-600"
+                }`}
+                aria-label={micActive ? "Mute microphone" : "Unmute microphone"}
+              >
+                {micActive ? (
+                  <Mic className="w-4 h-4 shrink-0" />
+                ) : (
+                  <MicOff className="w-4 h-4 shrink-0" />
+                )}
+                <span className="hidden sm:inline">
+                  {micActive ? "Mic On" : "Muted"}
+                </span>
+              </button>
+
+              <button
+                type="button"
+                onClick={disconnectLive}
+                className="min-w-[46px] min-h-[46px] px-3 rounded-2xl bg-stone-800 text-rose-300 hover:bg-rose-950 hover:text-rose-200 flex items-center justify-center transition-colors shrink-0"
+                aria-label="End voice call"
+                title="End voice call"
+              >
+                <PhoneOff className="w-4 h-4" />
+              </button>
+            </>
+          )}
+
+          {/* Camera Vision Toggle */}
+          <button
+            type="button"
+            onClick={toggleCamera}
+            className={`min-w-[46px] min-h-[46px] px-3.5 rounded-2xl text-sm font-medium flex items-center justify-center gap-2 whitespace-nowrap shrink-0 transition-colors ${
+              cameraActive
+                ? "bg-amber-500 text-stone-950 hover:bg-amber-400"
+                : "bg-white/10 text-stone-200 hover:bg-white/15 hover:text-white"
+            }`}
+            aria-label={cameraActive ? "Turn camera off" : "Turn camera on"}
+          >
+            {cameraActive ? (
+              <Camera className="w-4 h-4 shrink-0" />
+            ) : (
+              <CameraOff className="w-4 h-4 shrink-0" />
+            )}
+            <span className="hidden sm:inline">
+              {cameraActive ? "Camera On" : "Camera"}
+            </span>
+          </button>
+
+          {/* Expressions / Mood Toggle */}
+          <button
+            type="button"
+            onClick={() => setMoodBarOpen((prev) => !prev)}
+            className={`min-w-[46px] min-h-[46px] px-3 rounded-2xl flex items-center justify-center transition-colors shrink-0 ${
+              moodBarOpen
+                ? "bg-white text-stone-900"
+                : "bg-white/10 text-stone-200 hover:bg-white/15 hover:text-white"
+            }`}
+            aria-label="Toggle expressions"
+            title="Expressions & Poses"
+          >
+            <Smile className="w-4 h-4" />
+          </button>
+
+          {/* Chat Drawer Toggle */}
+          <button
+            type="button"
+            onClick={() => setChatOpen((prev) => !prev)}
+            className={`min-w-[46px] min-h-[46px] px-3.5 rounded-2xl text-sm font-medium flex items-center justify-center gap-2 whitespace-nowrap shrink-0 transition-colors ${
+              chatOpen
+                ? "bg-white text-stone-900"
+                : "bg-white/10 text-stone-200 hover:bg-white/15 hover:text-white"
+            }`}
+            aria-label="Open chat"
+          >
+            <MessageCircle className="w-4 h-4 shrink-0" />
+            <span className="hidden sm:inline">Chat</span>
+          </button>
+
+          {/* Settings Toggle */}
+          <button
+            type="button"
+            onClick={() => setSettingsOpen(true)}
+            className="min-w-[46px] min-h-[46px] px-3 rounded-2xl bg-white/10 text-stone-200 hover:bg-white/15 hover:text-white flex items-center justify-center transition-colors shrink-0"
+            aria-label="Open settings"
+            title="Settings"
+          >
+            <Settings className="w-4 h-4" />
+          </button>
+        </div>
+      </div>
+
+      {/* Chat Drawer */}
+      <ChatDrawer
+        open={chatOpen}
+        onClose={() => setChatOpen(false)}
+        messages={messages}
+        isTypingReply={isTypingReply}
+        isLiveConnected={isLiveConnected}
+        cameraActive={cameraActive}
+        onSendMessage={sendTextMessage}
+      />
+
+      {/* Settings Modal */}
+      <SettingsModal
+        open={settingsOpen}
+        onClose={() => setSettingsOpen(false)}
+        settings={settings}
+        onUpdateSettings={handleUpdateSettings}
+        memoryNotes={memoryNotes}
+        onClearMemory={() => setMemoryNotes([])}
+        onDeleteMemoryNote={(id) =>
+          setMemoryNotes((prev) => prev.filter((n) => n.id !== id))
+        }
+        onClearChat={() => setMessages([])}
+        customModelName={customModelName}
+        onUploadModelFile={handleUploadModelFile}
+        onResetDefaultModel={handleResetDefaultModel}
+      />
+    </div>
+  );
+}
