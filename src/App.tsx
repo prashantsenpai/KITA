@@ -1,9 +1,11 @@
 import React, { useCallback, useEffect, useState } from "react";
 import {
+  ArrowLeft,
   Camera,
   CameraOff,
   ChevronDown,
   ChevronUp,
+  Download,
   MessageCircle,
   Mic,
   MicOff,
@@ -17,7 +19,9 @@ import {
 import { MarinCanvas } from "./avatar/MarinCanvas";
 import { ChatDrawer } from "./components/ChatDrawer";
 import { SettingsModal } from "./components/SettingsModal";
+import { ShowcaseLanding } from "./components/ShowcaseLanding";
 import { useMarinLive } from "./hooks/useMarinLive";
+import { usePWAInstall } from "./hooks/usePWAInstall";
 import type {
   AvatarEmotion,
   AvatarGesture,
@@ -94,7 +98,18 @@ const EMOTION_OPTIONS: Array<{
   { id: "sad", gesture: "idle", label: "Soft / Sad" },
 ];
 
-export default function App() {
+interface CompanionExperienceProps {
+  initialPreset?: { emotion?: AvatarEmotion; gesture?: AvatarGesture } | null;
+  onClearPreset?: () => void;
+  onBackToShowcase: () => void;
+}
+
+function CompanionExperience({
+  initialPreset,
+  onClearPreset,
+  onBackToShowcase,
+}: CompanionExperienceProps) {
+  const { isInstallable, isInstalled, install } = usePWAInstall();
   const [settings, setSettings] = useState<CompanionSettings>(() => loadSettings());
 
   const [memoryNotes, setMemoryNotes] = useState<MemoryNote[]>(() =>
@@ -211,6 +226,20 @@ export default function App() {
     onAddMemoryFacts: handleAddMemoryFacts,
   });
 
+  // Apply gesture preset when launched from the showcase expression stage
+  useEffect(() => {
+    if (!initialPreset) return;
+    const timer = window.setTimeout(() => {
+      if (initialPreset.gesture && initialPreset.gesture !== "idle") {
+        triggerGesture(initialPreset.gesture, initialPreset.emotion, 4200);
+      } else if (initialPreset.emotion) {
+        triggerGesture("idle", initialPreset.emotion);
+      }
+      onClearPreset?.();
+    }, 600);
+    return () => window.clearTimeout(timer);
+  }, [initialPreset, onClearPreset, triggerGesture]);
+
   // Keyboard shortcut 'H' for Zen mode toggle (when not typing in an input)
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
@@ -276,6 +305,28 @@ export default function App() {
         </div>
 
         <div className="pointer-events-auto flex items-center gap-1.5">
+          {!isInstalled && isInstallable && (
+            <button
+              type="button"
+              onClick={() => void install()}
+              className="min-w-[44px] min-h-[44px] px-3 rounded-2xl bg-rose-600/92 text-white hover:bg-rose-500 border border-rose-400/30 shadow-lg flex items-center justify-center gap-1.5 text-xs font-medium transition-colors"
+              aria-label="Install app"
+              title="Install Kita App"
+            >
+              <Download className="w-4 h-4" />
+              <span className="hidden sm:inline">Install</span>
+            </button>
+          )}
+          <button
+            type="button"
+            onClick={onBackToShowcase}
+            className="min-w-[44px] min-h-[44px] px-3 rounded-2xl bg-[#1B1822]/88 text-stone-200 hover:text-white border border-white/10 shadow-lg flex items-center justify-center gap-1.5 text-xs font-medium transition-colors"
+            aria-label="Back to website"
+            title="Website & APK Download"
+          >
+            <ArrowLeft className="w-4 h-4" />
+            <span className="hidden sm:inline">Website</span>
+          </button>
           <button
             type="button"
             onClick={() => setResetCameraSignal((n) => n + 1)}
@@ -530,3 +581,66 @@ export default function App() {
     </div>
   );
 }
+
+function getInitialViewMode(): "showcase" | "companion" {
+  if (typeof window === "undefined") return "showcase";
+  const params = new URLSearchParams(window.location.search);
+  const isStandalone =
+    window.matchMedia("(display-mode: standalone)").matches ||
+    (window.navigator as unknown as { standalone?: boolean }).standalone === true;
+  if (
+    params.get("app") === "1" ||
+    window.location.hash === "#companion" ||
+    isStandalone
+  ) {
+    return "companion";
+  }
+  return "showcase";
+}
+
+export default function App() {
+  const [viewMode, setViewMode] = useState<"showcase" | "companion">(() =>
+    getInitialViewMode()
+  );
+  const [launchPreset, setLaunchPreset] = useState<{
+    emotion?: AvatarEmotion;
+    gesture?: AvatarGesture;
+  } | null>(null);
+
+  const handleLaunchCompanion = useCallback(
+    (preset?: { emotion?: AvatarEmotion; gesture?: AvatarGesture }) => {
+      if (preset) setLaunchPreset(preset);
+      setViewMode("companion");
+      if (typeof window !== "undefined") {
+        window.history.replaceState(null, "", "/?app=1");
+        window.scrollTo({ top: 0 });
+      }
+    },
+    []
+  );
+
+  const handleBackToShowcase = useCallback(() => {
+    setViewMode("showcase");
+    if (typeof window !== "undefined") {
+      window.history.replaceState(null, "", "/");
+      window.scrollTo({ top: 0 });
+    }
+  }, []);
+
+  const handleClearPreset = useCallback(() => {
+    setLaunchPreset(null);
+  }, []);
+
+  if (viewMode === "companion") {
+    return (
+      <CompanionExperience
+        initialPreset={launchPreset}
+        onClearPreset={handleClearPreset}
+        onBackToShowcase={handleBackToShowcase}
+      />
+    );
+  }
+
+  return <ShowcaseLanding onLaunchApp={handleLaunchCompanion} />;
+}
+

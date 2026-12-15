@@ -4,6 +4,8 @@ import { createServer } from "http";
 import path from "path";
 import { fileURLToPath } from "url";
 import { WebSocketServer, WebSocket } from "ws";
+import { buildAndroidStudioProjectZip } from "./server/androidZip.ts";
+import { buildWindowsAppZip } from "./server/windowsZip.ts";
 import {
   FunctionDeclaration,
   GoogleGenAI,
@@ -116,6 +118,60 @@ async function startServer() {
       ok: true,
       hasApiKey: Boolean(process.env.GEMINI_API_KEY),
     });
+  });
+
+  app.get("/api/download/android-project.zip", (req, res) => {
+    const requestedUrl =
+      typeof req.query.appUrl === "string" && /^https?:\/\//i.test(req.query.appUrl)
+        ? req.query.appUrl
+        : "";
+    const hostHeader = req.get("host");
+    const proto = req.get("x-forwarded-proto") || req.protocol || "https";
+    const inferredOrigin = hostHeader ? `${proto}://${hostHeader}` : "";
+    const baseUrl = (
+      requestedUrl ||
+      process.env.APP_URL ||
+      inferredOrigin ||
+      "https://ais-pre-k2agg2sd4tsv45hqpdsseq-603667951743.asia-east1.run.app"
+    ).replace(/\/+$/, "");
+
+    const targetAppUrl = `${baseUrl}/?app=1`;
+    const zipBuffer = buildAndroidStudioProjectZip(targetAppUrl);
+
+    res.setHeader("Content-Type", "application/zip");
+    res.setHeader(
+      "Content-Disposition",
+      'attachment; filename="Kita-Marin-Android-APK-Studio.zip"'
+    );
+    res.setHeader("Content-Length", String(zipBuffer.length));
+    res.send(zipBuffer);
+  });
+
+  app.get("/api/download/windows-app.zip", (req, res) => {
+    const requestedUrl =
+      typeof req.query.appUrl === "string" && /^https?:\/\//i.test(req.query.appUrl)
+        ? req.query.appUrl
+        : "";
+    const hostHeader = req.get("host");
+    const proto = req.get("x-forwarded-proto") || req.protocol || "https";
+    const inferredOrigin = hostHeader ? `${proto}://${hostHeader}` : "";
+    const baseUrl = (
+      requestedUrl ||
+      process.env.APP_URL ||
+      inferredOrigin ||
+      "https://ais-pre-k2agg2sd4tsv45hqpdsseq-603667951743.asia-east1.run.app"
+    ).replace(/\/+$/, "");
+
+    const targetAppUrl = `${baseUrl}/?app=1`;
+    const zipBuffer = buildWindowsAppZip(targetAppUrl);
+
+    res.setHeader("Content-Type", "application/zip");
+    res.setHeader(
+      "Content-Disposition",
+      'attachment; filename="Kita-Marin-Windows-App.zip"'
+    );
+    res.setHeader("Content-Length", String(zipBuffer.length));
+    res.send(zipBuffer);
   });
 
   app.get("/api/voices", async (_req, res) => {
@@ -436,7 +492,16 @@ async function startServer() {
   });
 
   const httpServer = createServer(app);
-  const wss = new WebSocketServer({ server: httpServer, path: "/ws/live" });
+  const wss = new WebSocketServer({ noServer: true });
+
+  httpServer.on("upgrade", (req, socket, head) => {
+    const pathname = req.url?.split("?")[0];
+    if (pathname === "/ws/live") {
+      wss.handleUpgrade(req, socket, head, (ws) => {
+        wss.emit("connection", ws, req);
+      });
+    }
+  });
 
   wss.on("connection", (clientWs: WebSocket) => {
     let session: Awaited<ReturnType<typeof liveAi.live.connect>> | null = null;
@@ -631,7 +696,18 @@ async function startServer() {
   if (process.env.NODE_ENV !== "production") {
     const { createServer: createViteServer } = await import("vite");
     const vite = await createViteServer({
-      server: { middlewareMode: true },
+      server: {
+        middlewareMode: true,
+        watch: null,
+        hmr: {
+          server: httpServer,
+          path: "/__vite_hmr",
+        },
+        ws: {
+          server: httpServer,
+          path: "/__vite_hmr",
+        },
+      },
       appType: "spa",
     });
     app.use(vite.middlewares);
