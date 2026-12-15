@@ -5,10 +5,19 @@ import { RoomEnvironment } from "three/examples/jsm/environments/RoomEnvironment
 import { VRM, VRMLoaderPlugin, VRMUtils } from "@pixiv/three-vrm";
 import type { AvatarEmotion, AvatarGesture, SceneTheme } from "../types";
 
+export interface VowelWeights {
+  aa: number;
+  ih: number;
+  ou: number;
+  ee: number;
+  oh: number;
+}
+
 export interface MarinSceneState {
   emotion: AvatarEmotion;
   gesture: AvatarGesture;
   mouthOpen: number;
+  vowels: VowelWeights;
   isSpeaking: boolean;
   isListening: boolean;
   lookTargetX: number;
@@ -318,6 +327,7 @@ export class MarinVrmScene {
     emotion: "happy",
     gesture: "idle",
     mouthOpen: 0,
+    vowels: { aa: 0, ih: 0, ou: 0, ee: 0, oh: 0 },
     isSpeaking: false,
     isListening: false,
     lookTargetX: 0,
@@ -1185,22 +1195,60 @@ export class MarinVrmScene {
     this.wideEyeWeight = THREE.MathUtils.damp(this.wideEyeWeight, targetWideEye, 10, dt);
     this.shyMouthWeight = THREE.MathUtils.damp(this.shyMouthWeight, targetShyMouth, 9, dt);
 
-    // Lip-sync vowel blend
-    const targetMouth = isSpeaking
-      ? THREE.MathUtils.clamp(mouthOpen * 1.15, 0.05, 1.0)
+    // Lip-sync driven directly by live vocal formant weights (zero synthetic oscillation)
+    const { vowels } = this.state;
+    const isAudible = mouthOpen > 0.025;
+    const targetMouth = isAudible
+      ? THREE.MathUtils.clamp(mouthOpen, 0, 0.92)
       : emotion === "laughing" || gesture === "laugh"
-      ? 0.32 + Math.abs(Math.sin(t * 10)) * 0.3
+      ? 0.28 + Math.abs(Math.sin(t * 9)) * 0.24
       : emotion === "surprised" || gesture === "surprised"
-      ? 0.28
+      ? 0.26
       : 0;
 
-    this.smoothMouth = THREE.MathUtils.damp(this.smoothMouth, targetMouth, 26, dt);
+    const mouthDamp = targetMouth > this.smoothMouth ? 34 : 22;
+    this.smoothMouth = THREE.MathUtils.damp(this.smoothMouth, targetMouth, mouthDamp, dt);
 
-    const vWave1 = 0.5 + 0.5 * Math.sin(t * 14);
-    const vWave2 = 0.5 + 0.5 * Math.cos(t * 11.3);
-    const aa = this.smoothMouth * (0.62 + 0.38 * vWave1);
-    const oh = this.smoothMouth * 0.42 * vWave2;
-    const ih = this.smoothMouth * 0.25 * (1 - vWave1);
+    // Prevent joy/smile preset from over-stretching open mouth morphs on VRM0
+    const smileDamp = 1 - this.exprWeights.happy * 0.24;
+    const scale = this.smoothMouth * smileDamp;
+
+    let targetAa = 0;
+    let targetIh = 0;
+    let targetOu = 0;
+    let targetEe = 0;
+    let targetOh = 0;
+
+    if (isAudible) {
+      targetAa = vowels.aa * scale;
+      targetIh = vowels.ih * scale;
+      targetOu = vowels.ou * scale;
+      targetEe = vowels.ee * scale;
+      targetOh = vowels.oh * scale;
+    } else if (emotion === "surprised" || gesture === "surprised") {
+      targetOh = this.smoothMouth * 0.85;
+    } else if (emotion === "laughing" || gesture === "laugh") {
+      targetAa = this.smoothMouth * 0.72;
+      targetIh = this.smoothMouth * 0.25;
+    }
+
+    // Clamp combined viseme sum <= 0.88 so lip geometry never clips
+    const visemeSum = targetAa + targetIh + targetOu + targetEe + targetOh;
+    if (visemeSum > 0.88) {
+      const k = 0.88 / visemeSum;
+      targetAa *= k;
+      targetIh *= k;
+      targetOu *= k;
+      targetEe *= k;
+      targetOh *= k;
+    }
+
+    const visemeDamp = 30;
+    this.exprWeights.aa = THREE.MathUtils.damp(this.exprWeights.aa, targetAa, visemeDamp, dt);
+    this.exprWeights.ih = THREE.MathUtils.damp(this.exprWeights.ih, targetIh, visemeDamp, dt);
+    this.exprWeights.ou = THREE.MathUtils.damp(this.exprWeights.ou, targetOu, visemeDamp, dt);
+    this.exprWeights.ee = THREE.MathUtils.damp(this.exprWeights.ee, targetEe, visemeDamp, dt);
+    this.exprWeights.oh = THREE.MathUtils.damp(this.exprWeights.oh, targetOh, visemeDamp, dt);
 
     em.setValue("happy", this.exprWeights.happy);
     em.setValue("relaxed", this.exprWeights.relaxed);
@@ -1210,9 +1258,11 @@ export class MarinVrmScene {
     em.setValue("surprised", this.exprWeights.surprised);
     em.setValue("angry", this.exprWeights.angry);
     em.setValue("blink", this.exprWeights.blink);
-    em.setValue("aa", aa);
-    em.setValue("oh", oh);
-    em.setValue("ih", ih);
+    em.setValue("aa", this.exprWeights.aa);
+    em.setValue("ih", this.exprWeights.ih);
+    em.setValue("ou", this.exprWeights.ou);
+    em.setValue("ee", this.exprWeights.ee);
+    em.setValue("oh", this.exprWeights.oh);
   }
 
   private applyExtraFaceMorphs(): void {

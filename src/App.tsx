@@ -211,6 +211,7 @@ function CompanionExperience({
     errorMessage,
     setErrorMessage,
     mouthOpenRef,
+    vowelWeightsRef,
     videoRef,
     connectLive,
     disconnectLive,
@@ -274,6 +275,7 @@ function CompanionExperience({
         emotion={emotion}
         gesture={gesture}
         mouthOpenRef={mouthOpenRef}
+        vowelWeightsRef={vowelWeightsRef}
         isSpeaking={isSpeaking}
         isListening={isLiveConnected && micActive && !isSpeaking}
         gestureIntensity={settings.gestureIntensity}

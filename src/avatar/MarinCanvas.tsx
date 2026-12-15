@@ -1,5 +1,5 @@
 import React, { useEffect, useRef, useState } from "react";
-import { MarinVrmScene } from "./MarinVrmScene";
+import { MarinVrmScene, type VowelWeights } from "./MarinVrmScene";
 import type { AvatarEmotion, AvatarGesture, SceneTheme } from "../types";
 
 interface MarinCanvasProps {
@@ -7,6 +7,7 @@ interface MarinCanvasProps {
   emotion: AvatarEmotion;
   gesture?: AvatarGesture;
   mouthOpenRef: React.MutableRefObject<number>;
+  vowelWeightsRef?: React.MutableRefObject<VowelWeights>;
   isSpeaking: boolean;
   isListening: boolean;
   gestureIntensity: number;
@@ -19,6 +20,7 @@ export const MarinCanvas: React.FC<MarinCanvasProps> = ({
   emotion,
   gesture = "idle",
   mouthOpenRef,
+  vowelWeightsRef,
   isSpeaking,
   isListening,
   gestureIntensity,
@@ -89,6 +91,7 @@ export const MarinCanvas: React.FC<MarinCanvasProps> = ({
     const syncAudioMouth = () => {
       controller.updateState({
         mouthOpen: mouthOpenRef.current,
+        ...(vowelWeightsRef ? { vowels: vowelWeightsRef.current } : {}),
         emotion: propsRef.current.emotion,
         gesture: propsRef.current.gesture,
         isSpeaking: propsRef.current.isSpeaking,
@@ -128,7 +131,7 @@ export const MarinCanvas: React.FC<MarinCanvasProps> = ({
       controller.dispose();
       controllerRef.current = null;
     };
-  }, [mouthOpenRef]);
+  }, [mouthOpenRef, vowelWeightsRef]);
 
   // Load or swap VRM/GLB model whenever modelUrl changes
   useEffect(() => {

@@ -8,6 +8,7 @@ import type {
   MemoryNote,
 } from "../types";
 import { detectEmotionFromText, detectGestureFromText } from "../utils/emotion";
+import type { VowelWeights } from "../avatar/MarinVrmScene";
 
 function float32To16kPcmBase64(input: Float32Array, inputSampleRate: number): string {
   let samples: Float32Array;
@@ -83,6 +84,7 @@ export function useMarinLive({
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
 
   const mouthOpenRef = useRef(0);
+  const vowelWeightsRef = useRef<VowelWeights>({ aa: 0, ih: 0, ou: 0, ee: 0, oh: 0 });
   const videoRef = useRef<HTMLVideoElement | null>(null);
 
   const wsRef = useRef<WebSocket | null>(null);
@@ -99,6 +101,7 @@ export function useMarinLive({
   const motionCanvasRef = useRef<HTMLCanvasElement | null>(null);
   const prevMotionFrameRef = useRef<Uint8ClampedArray | null>(null);
   const lastVisionTriggerRef = useRef(0);
+  const consecutiveWaveFramesRef = useRef(0);
   const visionInFlightRef = useRef(false);
   const gestureTimeoutRef = useRef<number | null>(null);
   const lipSyncRafRef = useRef(0);
@@ -149,6 +152,7 @@ export function useMarinLive({
     activeSourcesRef.current.clear();
     nextStartTimeRef.current = 0;
     mouthOpenRef.current = 0;
+    vowelWeightsRef.current = { aa: 0, ih: 0, ou: 0, ee: 0, oh: 0 };
     setIsSpeaking(false);
   }, []);
 
@@ -251,27 +255,87 @@ export function useMarinLive({
       if (activeSourcesRef.current.size === 0) {
         setIsSpeaking(false);
         mouthOpenRef.current = 0;
+        vowelWeightsRef.current = { aa: 0, ih: 0, ou: 0, ee: 0, oh: 0 };
       }
     };
   }, []);
 
   const startLipSyncLoop = useCallback(() => {
     cancelAnimationFrame(lipSyncRafRef.current);
-    const timeData = new Uint8Array(128);
+    const fftLen = 512;
+    const timeData = new Float32Array(fftLen);
+    const freqData = new Uint8Array(fftLen / 2);
+
+    const avgBand = (start: number, end: number) => {
+      let sum = 0;
+      for (let i = start; i <= end; i++) {
+        sum += freqData[i];
+      }
+      return sum / ((end - start + 1) * 255);
+    };
+
     const loop = () => {
       const analyser = analyserRef.current;
       if (analyser && activeSourcesRef.current.size > 0) {
-        analyser.getByteTimeDomainData(timeData);
+        analyser.getFloatTimeDomainData(timeData);
         let sumSq = 0;
         for (let i = 0; i < timeData.length; i++) {
-          const norm = (timeData[i] - 128) / 128;
-          sumSq += norm * norm;
+          const s = timeData[i];
+          sumSq += s * s;
         }
         const rms = Math.sqrt(sumSq / timeData.length);
-        mouthOpenRef.current = Math.min(1, Math.max(0, rms * 5.2));
+        const gated = Math.max(0, rms - 0.015);
+        const targetOpen =
+          gated > 0 ? Math.min(1, Math.pow(gated * 7.8, 0.78)) : 0;
+
+        mouthOpenRef.current =
+          targetOpen > mouthOpenRef.current
+            ? mouthOpenRef.current * 0.38 + targetOpen * 0.62
+            : mouthOpenRef.current * 0.58 + targetOpen * 0.42;
+
+        if (mouthOpenRef.current < 0.025) {
+          const prev = vowelWeightsRef.current;
+          vowelWeightsRef.current = {
+            aa: prev.aa * 0.5,
+            ih: prev.ih * 0.5,
+            ou: prev.ou * 0.5,
+            ee: prev.ee * 0.5,
+            oh: prev.oh * 0.5,
+          };
+        } else {
+          analyser.getByteFrequencyData(freqData);
+          const bLow = avgBand(6, 13);     // ~280-610 Hz
+          const bMid = avgBand(14, 28);    // ~655-1310 Hz
+          const bFront = avgBand(29, 62);  // ~1360-2905 Hz
+          const bBright = avgBand(63, 96); // ~2950-4500 Hz
+
+          const rawAa = Math.max(0.08, bMid * 1.45 - bFront * 0.18);
+          const rawOh = Math.max(0.04, bLow * 0.85 + bMid * 0.45 - bBright * 0.2);
+          const rawOu = Math.max(0.02, bLow * 1.15 - bMid * 0.25);
+          const rawEe = Math.max(0.02, bFront * 1.15 - bLow * 0.2);
+          const rawIh = Math.max(0.02, bBright * 0.9 + bFront * 0.45 - bMid * 0.25);
+
+          const total = rawAa + rawOh + rawOu + rawEe + rawIh || 1;
+          const prev = vowelWeightsRef.current;
+          vowelWeightsRef.current = {
+            aa: prev.aa * 0.45 + (rawAa / total) * 0.55,
+            oh: prev.oh * 0.45 + (rawOh / total) * 0.55,
+            ou: prev.ou * 0.45 + (rawOu / total) * 0.55,
+            ee: prev.ee * 0.45 + (rawEe / total) * 0.55,
+            ih: prev.ih * 0.45 + (rawIh / total) * 0.55,
+          };
+        }
       } else {
-        mouthOpenRef.current *= 0.72;
+        mouthOpenRef.current *= 0.52;
         if (mouthOpenRef.current < 0.01) mouthOpenRef.current = 0;
+        const prev = vowelWeightsRef.current;
+        vowelWeightsRef.current = {
+          aa: prev.aa < 0.01 ? 0 : prev.aa * 0.5,
+          ih: prev.ih < 0.01 ? 0 : prev.ih * 0.5,
+          ou: prev.ou < 0.01 ? 0 : prev.ou * 0.5,
+          ee: prev.ee < 0.01 ? 0 : prev.ee * 0.5,
+          oh: prev.oh < 0.01 ? 0 : prev.oh * 0.5,
+        };
       }
       lipSyncRafRef.current = requestAnimationFrame(loop);
     };
@@ -332,8 +396,8 @@ export function useMarinLive({
       const outputCtx = new AudioContext({ sampleRate: 24000 });
       await outputCtx.resume();
       const analyser = outputCtx.createAnalyser();
-      analyser.fftSize = 256;
-      analyser.smoothingTimeConstant = 0.45;
+      analyser.fftSize = 512;
+      analyser.smoothingTimeConstant = 0.28;
 
       const warmthLow = outputCtx.createBiquadFilter();
       warmthLow.type = "lowshelf";
@@ -411,6 +475,15 @@ export function useMarinLive({
                 return;
               }
               const channel = e.inputBuffer.getChannelData(0);
+              let sumSq = 0;
+              for (let i = 0; i < channel.length; i++) {
+                sumSq += channel[i] * channel[i];
+              }
+              const micRms = Math.sqrt(sumSq / channel.length);
+              // Suppress soft speaker bleed while Marin is talking so she doesn't reply to herself
+              if (isSpeakingRef.current && micRms < 0.018) {
+                return;
+              }
               const base64 = float32To16kPcmBase64(channel, inputCtx.sampleRate);
               wsRef.current.send(JSON.stringify({ type: "audio", data: base64 }));
             };
@@ -514,6 +587,7 @@ export function useMarinLive({
       videoRef.current.srcObject = null;
     }
     prevMotionFrameRef.current = null;
+    consecutiveWaveFramesRef.current = 0;
     setCameraActive(false);
   }, []);
 
@@ -693,7 +767,9 @@ export function useMarinLive({
       return;
     }
 
-    // Initial greeting/observation shortly after camera opens
+    consecutiveWaveFramesRef.current = 0;
+
+    // Brief initial greeting shortly after camera opens
     const initialTimer = window.setTimeout(() => {
       const base64 = captureCameraFrameBase64();
       measureCameraMotion();
@@ -706,7 +782,7 @@ export function useMarinLive({
         ws.send(
           JSON.stringify({
             type: "text",
-            text: "[Camera just turned on! Look at the live camera frame right now—greet the user warmly, react to seeing them, and call perform_avatar_reaction(gesture='wave', emotion='happy') if you see them waving or looking at you!]",
+            text: "[Camera just turned on. Greet briefly in 1 short sentence if you see the user; wave if they wave.]",
           })
         );
       } else {
@@ -720,34 +796,45 @@ export function useMarinLive({
       const motion = measureCameraMotion();
       const now = Date.now();
 
+      if (motion > 0.24) {
+        consecutiveWaveFramesRef.current += 1;
+      } else {
+        consecutiveWaveFramesRef.current = 0;
+      }
+
       const ws = wsRef.current;
       if (ws && ws.readyState === WebSocket.OPEN && connectionState === "connected") {
+        // Keep streaming silent 1 FPS frames for visual context without prompting speech
         ws.send(JSON.stringify({ type: "video", data: base64 }));
 
         if (
-          motion > 0.085 &&
+          consecutiveWaveFramesRef.current >= 2 &&
           !isSpeakingRef.current &&
-          now - lastVisionTriggerRef.current > 6000
+          now - lastVisionTriggerRef.current > 25000
         ) {
           lastVisionTriggerRef.current = now;
+          consecutiveWaveFramesRef.current = 0;
           ws.send(
             JSON.stringify({
               type: "text",
-              text: "[Live camera movement detected right now! Look closely at the latest video frame. If the user is waving their hand at you, wave back warmly and greet them while calling perform_avatar_reaction(gesture='wave', emotion='happy'). If they are making a cute/flirty gesture, get shy and call perform_avatar_reaction(gesture='hide_face', emotion='blushing'). Otherwise react naturally to what they're doing.]",
+              text: "[Noticeable hand gesture on camera. Reply in 1 short sentence ONLY if the user is clearly waving or holding something up to show you; otherwise stay silent.]",
             })
           );
         }
       } else if (
-        motion > 0.095 &&
-        now - lastVisionTriggerRef.current > 7000
+        motion > 0.26 &&
+        consecutiveWaveFramesRef.current >= 2 &&
+        now - lastVisionTriggerRef.current > 25000
       ) {
         lastVisionTriggerRef.current = now;
+        consecutiveWaveFramesRef.current = 0;
         triggerPassiveVisionReaction(base64, "motion_detected");
       }
     }, 1000);
 
     return () => {
       window.clearTimeout(initialTimer);
+      consecutiveWaveFramesRef.current = 0;
       if (videoIntervalRef.current) {
         window.clearInterval(videoIntervalRef.current);
         videoIntervalRef.current = null;
@@ -911,6 +998,7 @@ export function useMarinLive({
     errorMessage,
     setErrorMessage,
     mouthOpenRef,
+    vowelWeightsRef,
     videoRef,
     connectLive,
     disconnectLive,
