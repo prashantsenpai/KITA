@@ -1,16 +1,19 @@
 <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512">
-  <defs>
-    <radialGradient id="bg" cx="50%" cy="42%" r="68%">
-      <stop offset="0%" stop-color="#22192d" />
-      <stop offset="100%" stop-color="#0b0a12" />
-    </radialGradient>
-    <linearGradient id="ring" x1="0%" y1="0%" x2="100%" y2="100%">
-      <stop offset="0%" stop-color="#fda4af" />
-      <stop offset="50%" stop-color="#f472b6" />
-      <stop offset="100%" stop-color="#fbbf24" />
-    </linearGradient>
-  </defs>
-  <rect width="512" height="512" rx="112" fill="url(#bg)" />
-  <circle cx="256" cy="256" r="168" fill="none" stroke="url(#ring)" stroke-width="14" opacity="0.9" />
-  <path d="M196 164 V348 M208 262 L318 164 M248 228 L322 348" fill="none" stroke="#fcf5f8" stroke-width="28" stroke-linecap="round" stroke-linejoin="round" />
+  <rect width="512" height="512" rx="120" fill="#FFF8F6" />
+  <rect x="20" y="20" width="472" height="472" rx="106" fill="#FFEAE6" stroke="#FDA4AF" stroke-width="8" />
+  <!-- Cute sakura bow petals -->
+  <g stroke="#E87990" stroke-width="12" stroke-linejoin="round" stroke-linecap="round">
+    <path d="M256 244 C205 152, 224 96, 256 122 C288 96, 307 152, 256 244 Z" fill="#FFD1DC" />
+    <path d="M244 252 C142 232, 108 176, 148 164 C138 128, 198 158, 244 252 Z" fill="#FFD1DC" />
+    <path d="M268 252 C370 232, 404 176, 364 164 C374 128, 314 158, 268 252 Z" fill="#FFD1DC" />
+    <path d="M246 266 C188 344, 134 336, 152 296 C126 290, 174 236, 246 266 Z" fill="#FFC2D1" />
+    <path d="M266 266 C324 344, 378 336, 360 296 C386 290, 338 236, 266 266 Z" fill="#FFC2D1" />
+    <!-- Center knot -->
+    <rect x="228" y="226" width="56" height="54" rx="22" fill="#FDA4AF" />
+    <!-- Golden star hairpin -->
+    <line x1="286" y1="240" x2="328" y2="210" stroke="#FBBF24" stroke-width="14" />
+    <polygon points="338,184 348,204 370,206 353,221 358,243 338,232 318,243 323,221 306,206 328,204" fill="#FDE047" stroke="#D97706" stroke-width="8" />
+  </g>
+  <!-- Tiny blush heart -->
+  <path d="M256 382 C256 382, 222 356, 222 336 C222 324, 234 316, 245 322 C251 325, 256 332, 256 332 C256 332, 261 325, 267 322 C278 316, 290 324, 290 336 C290 356, 256 382, 256 382 Z" fill="#FB7185" />
 </svg>

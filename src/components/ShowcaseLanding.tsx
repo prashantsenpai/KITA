@@ -10,14 +10,17 @@ import {
   ArrowRight,
   Camera,
   Check,
+  Cloud,
   Copy,
   Download,
   ExternalLink,
   Heart,
   Laptop,
+  LogOut,
   MessageCircleHeart,
   Mic,
   MoonStar,
+  RefreshCw,
   Smartphone,
   Sparkles,
   Volume2,
@@ -26,12 +29,18 @@ import { usePWAInstall } from "../hooks/usePWAInstall";
 import type { AvatarEmotion, AvatarGesture } from "../types";
 import heroRoomImg from "../assets/images/cute_marin_hero_room_1797361913814.jpg";
 import devicesImg from "../assets/images/cute_devices_pastel_1797361915128.jpg";
+import cuteLogoImg from "../assets/images/kita_cute_logo_1797429980785.jpg";
 
 interface ShowcaseLandingProps {
   onLaunchApp: (preset?: {
     emotion?: AvatarEmotion;
     gesture?: AvatarGesture;
   }) => void;
+  userEmail?: string | null;
+  backupStatus?: "idle" | "syncing" | "synced" | "error";
+  lastBackupTime?: string | null;
+  onBackupNow?: () => void;
+  onSignOut?: () => void;
 }
 
 interface CuteMood {
@@ -126,6 +135,11 @@ const EASE_SOFT: [number, number, number, number] = [0.22, 1, 0.36, 1];
 
 export const ShowcaseLanding: React.FC<ShowcaseLandingProps> = ({
   onLaunchApp,
+  userEmail,
+  backupStatus = "idle",
+  lastBackupTime,
+  onBackupNow,
+  onSignOut,
 }) => {
   const prefersReducedMotion = useReducedMotion();
   const { isInstallable, isInstalled, isIOS, install } = usePWAInstall();
@@ -282,9 +296,14 @@ export const ShowcaseLanding: React.FC<ShowcaseLandingProps> = ({
         <div className="max-w-6xl mx-auto px-5 sm:px-8 h-16 flex items-center justify-between gap-8">
           <a
             href="#home"
-            className="font-display text-xl font-extrabold tracking-tight text-[#2D1F27] whitespace-nowrap shrink-0"
+            className="flex items-center gap-2.5 font-display text-xl font-extrabold tracking-tight text-[#2D1F27] whitespace-nowrap shrink-0"
           >
-            Kita
+            <img
+              src={cuteLogoImg}
+              alt="Kita Logo"
+              className="w-8 h-8 rounded-xl object-cover border border-rose-200 shrink-0"
+            />
+            <span>Kita</span>
           </a>
 
           <nav
@@ -927,35 +946,83 @@ export const ShowcaseLanding: React.FC<ShowcaseLandingProps> = ({
               )}
             </div>
 
-            {/* Footer Note + Copy Link & PWABuilder */}
-            <div className="mt-6 pt-5 border-t border-rose-100 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
-              <p className="text-xs text-[#8C6D7B] leading-relaxed">
-                Online APK builder: copy app link and paste into PWABuilder to
-                generate a signed Android APK without installing Android Studio.
-              </p>
+            {/* Footer Note + Cloud Backup & PWABuilder */}
+            <div className="mt-6 pt-5 border-t border-rose-100 flex flex-col gap-4">
+              {userEmail && (
+                <div className="flex flex-wrap items-center justify-between gap-3 rounded-2xl bg-[#FFF8F6] border border-rose-200/80 px-4 py-3">
+                  <div className="flex items-center gap-2.5 min-w-0">
+                    <Cloud className="w-4 h-4 text-[#E11D48] shrink-0" />
+                    <span className="text-xs font-medium text-[#2D1F27] truncate">
+                      {userEmail}
+                    </span>
+                    <span className="text-rose-300" aria-hidden="true">
+                      ·
+                    </span>
+                    <span className="text-xs text-[#6B535E] whitespace-nowrap">
+                      {backupStatus === "syncing"
+                        ? "Backing up..."
+                        : backupStatus === "error"
+                        ? "Backup retry needed"
+                        : lastBackupTime
+                        ? `Backed up ${lastBackupTime}`
+                        : "Cloud backup active"}
+                    </span>
+                  </div>
+                  <div className="flex items-center gap-2 shrink-0">
+                    {onBackupNow && (
+                      <button
+                        type="button"
+                        disabled={backupStatus === "syncing"}
+                        onClick={onBackupNow}
+                        className="min-h-[36px] px-3 py-1.5 rounded-xl bg-white border border-rose-200 hover:bg-[#FFF0EC] text-xs font-semibold text-[#2D1F27] transition-colors whitespace-nowrap inline-flex items-center gap-1.5"
+                      >
+                        <RefreshCw className="w-3.5 h-3.5 text-[#E11D48]" />
+                        <span>Backup Now</span>
+                      </button>
+                    )}
+                    {onSignOut && (
+                      <button
+                        type="button"
+                        onClick={onSignOut}
+                        className="min-h-[36px] px-3 py-1.5 rounded-xl bg-white border border-rose-200 hover:bg-[#FFF0EC] text-xs font-semibold text-[#6B535E] hover:text-[#2D1F27] transition-colors whitespace-nowrap inline-flex items-center gap-1.5"
+                      >
+                        <LogOut className="w-3.5 h-3.5" />
+                        <span>Sign Out</span>
+                      </button>
+                    )}
+                  </div>
+                </div>
+              )}
 
-              <div className="flex items-center gap-2 shrink-0">
-                <button
-                  type="button"
-                  onClick={handleCopyUrl}
-                  className="min-h-[40px] px-3.5 py-2 rounded-xl border border-rose-200 hover:bg-[#FFF8F6] text-xs font-semibold text-[#2D1F27] transition-colors whitespace-nowrap shrink-0 inline-flex items-center gap-1.5"
-                >
-                  {copiedUrl ? (
-                    <Check className="w-3.5 h-3.5 text-emerald-600" />
-                  ) : (
-                    <Copy className="w-3.5 h-3.5 text-[#E11D48]" />
-                  )}
-                  <span>{copiedUrl ? "Copied" : "Copy Link"}</span>
-                </button>
-                <a
-                  href="https://www.pwabuilder.com/"
-                  target="_blank"
-                  rel="noreferrer"
-                  className="min-h-[40px] px-3.5 py-2 rounded-xl border border-rose-200 hover:bg-[#FFF8F6] text-xs font-semibold text-[#2D1F27] transition-colors whitespace-nowrap shrink-0 inline-flex items-center gap-1.5"
-                >
-                  <span>PWABuilder</span>
-                  <ExternalLink className="w-3.5 h-3.5 text-[#E11D48]" />
-                </a>
+              <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+                <p className="text-xs text-[#8C6D7B] leading-relaxed">
+                  Online APK builder: copy app link and paste into PWABuilder to
+                  generate a signed Android APK without installing Android Studio.
+                </p>
+
+                <div className="flex items-center gap-2 shrink-0">
+                  <button
+                    type="button"
+                    onClick={handleCopyUrl}
+                    className="min-h-[40px] px-3.5 py-2 rounded-xl border border-rose-200 hover:bg-[#FFF8F6] text-xs font-semibold text-[#2D1F27] transition-colors whitespace-nowrap shrink-0 inline-flex items-center gap-1.5"
+                  >
+                    {copiedUrl ? (
+                      <Check className="w-3.5 h-3.5 text-emerald-600" />
+                    ) : (
+                      <Copy className="w-3.5 h-3.5 text-[#E11D48]" />
+                    )}
+                    <span>{copiedUrl ? "Copied" : "Copy Link"}</span>
+                  </button>
+                  <a
+                    href="https://www.pwabuilder.com/"
+                    target="_blank"
+                    rel="noreferrer"
+                    className="min-h-[40px] px-3.5 py-2 rounded-xl border border-rose-200 hover:bg-[#FFF8F6] text-xs font-semibold text-[#2D1F27] transition-colors whitespace-nowrap shrink-0 inline-flex items-center gap-1.5"
+                  >
+                    <span>PWABuilder</span>
+                    <ExternalLink className="w-3.5 h-3.5 text-[#E11D48]" />
+                  </a>
+                </div>
               </div>
             </div>
           </div>
@@ -965,13 +1032,20 @@ export const ShowcaseLanding: React.FC<ShowcaseLandingProps> = ({
       {/* Cute Quiet Footer */}
       <footer className="bg-[#FFF8F6] border-t border-rose-200/60 py-10 px-5 sm:px-8">
         <div className="max-w-6xl mx-auto flex flex-col sm:flex-row items-start sm:items-center justify-between gap-6">
-          <div>
-            <span className="font-display text-lg font-extrabold text-[#2D1F27]">
-              Kita
-            </span>
-            <p className="text-xs text-[#8C6D7B] mt-1">
-              Marin Kitagawa 3D Companion · Windows, Android &amp; Web
-            </p>
+          <div className="flex items-center gap-3">
+            <img
+              src={cuteLogoImg}
+              alt="Kita Logo"
+              className="w-9 h-9 rounded-xl object-cover border border-rose-200 shrink-0"
+            />
+            <div>
+              <span className="font-display text-lg font-extrabold text-[#2D1F27]">
+                Kita
+              </span>
+              <p className="text-xs text-[#8C6D7B] mt-0.5">
+                Marin Kitagawa 3D Companion · Windows, Android &amp; Web
+              </p>
+            </div>
           </div>
 
           <div className="flex flex-wrap items-center gap-6 text-xs font-medium text-[#6B535E]">

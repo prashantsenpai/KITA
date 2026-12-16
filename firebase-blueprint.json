@@ -1,0 +1,170 @@
+{
+  "entities": {
+    "UserProfile": {
+      "title": "UserProfile",
+      "description": "Authenticated Google account profile and cloud backup metadata for a Kita companion user.",
+      "type": "object",
+      "properties": {
+        "uid": {
+          "type": "string",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "displayName": {
+          "type": "string",
+          "maxLength": 120
+        },
+        "email": {
+          "type": "string",
+          "format": "email",
+          "maxLength": 254
+        },
+        "photoURL": {
+          "type": "string",
+          "maxLength": 512
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": ["uid", "displayName", "email", "photoURL", "createdAt", "updatedAt"]
+    },
+    "CompanionBackup": {
+      "title": "CompanionBackup",
+      "description": "User's backed-up Marin companion preferences (voice, theme, gesture intensity, subtitles, camera streaming).",
+      "type": "object",
+      "properties": {
+        "ownerId": {
+          "type": "string",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "userName": {
+          "type": "string",
+          "maxLength": 80
+        },
+        "voiceName": {
+          "type": "string",
+          "maxLength": 64
+        },
+        "memoryEnabled": {
+          "type": "boolean"
+        },
+        "showSubtitles": {
+          "type": "boolean"
+        },
+        "cameraAutoStream": {
+          "type": "boolean"
+        },
+        "sceneTheme": {
+          "type": "string",
+          "enum": ["bedroom", "park", "sunset"]
+        },
+        "gestureIntensity": {
+          "type": "number"
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": [
+        "ownerId",
+        "userName",
+        "voiceName",
+        "memoryEnabled",
+        "showSubtitles",
+        "cameraAutoStream",
+        "sceneTheme",
+        "gestureIntensity",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "MemoryNoteDoc": {
+      "title": "MemoryNoteDoc",
+      "description": "Personal memory note remembered by Marin for the signed-in user.",
+      "type": "object",
+      "properties": {
+        "ownerId": {
+          "type": "string",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "fact": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 200
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": ["ownerId", "fact", "createdAt"]
+    },
+    "ChatMessageDoc": {
+      "title": "ChatMessageDoc",
+      "description": "Backed-up conversation message between the user and Marin.",
+      "type": "object",
+      "properties": {
+        "ownerId": {
+          "type": "string",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "role": {
+          "type": "string",
+          "enum": ["user", "marin"]
+        },
+        "text": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 2000
+        },
+        "emotion": {
+          "type": "string",
+          "enum": ["happy", "laughing", "blushing", "curious", "surprised", "sad", "loving", "neutral"]
+        },
+        "hasImage": {
+          "type": "boolean"
+        },
+        "timestampMs": {
+          "type": "number"
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": ["ownerId", "role", "text", "emotion", "hasImage", "timestampMs", "createdAt"]
+    }
+  },
+  "firestore": {
+    "/users/{userId}": {
+      "schema": { "$ref": "#/entities/UserProfile" },
+      "description": "Private Google-authenticated user profile containing PII (email) accessible only by the owner."
+    },
+    "/users/{userId}/backups/{backupId}": {
+      "schema": { "$ref": "#/entities/CompanionBackup" },
+      "description": "Cloud backup of companion preferences and customization."
+    },
+    "/users/{userId}/memories/{memoryId}": {
+      "schema": { "$ref": "#/entities/MemoryNoteDoc" },
+      "description": "Cloud backup of personal facts remembered by Marin."
+    },
+    "/users/{userId}/messages/{messageId}": {
+      "schema": { "$ref": "#/entities/ChatMessageDoc" },
+      "description": "Cloud backup of recent chat messages with Marin."
+    }
+  }
+}

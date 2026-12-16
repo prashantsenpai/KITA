@@ -1,0 +1,158 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+    // Global default deny safety net
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    // Hardened helper primitives
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function isVerifiedUser() {
+      return isSignedIn() && request.auth.token.email_verified == true;
+    }
+
+    function isOwner(userId) {
+      return isVerifiedUser() && request.auth.uid == userId;
+    }
+
+    function isValidId(id) {
+      return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function incoming() {
+      return request.resource.data;
+    }
+
+    function existing() {
+      return resource.data;
+    }
+
+    function parentUserExists(userId) {
+      return exists(/databases/$(database)/documents/users/$(userId)) &&
+        get(/databases/$(database)/documents/users/$(userId)).data.uid == request.auth.uid;
+    }
+
+    // Entity validation blueprints
+    function isValidUserProfile(data, userId) {
+      return data.keys().hasAll(['uid', 'displayName', 'email', 'photoURL', 'createdAt', 'updatedAt']) &&
+        data.keys().hasOnly(['uid', 'displayName', 'email', 'photoURL', 'createdAt', 'updatedAt']) &&
+        data.uid is string && data.uid == userId && data.uid == request.auth.uid && isValidId(data.uid) &&
+        data.displayName is string && data.displayName.size() <= 120 &&
+        data.email is string && data.email.size() <= 254 &&
+        data.photoURL is string && data.photoURL.size() <= 512 &&
+        data.createdAt is timestamp &&
+        data.updatedAt is timestamp;
+    }
+
+    function isValidCompanionBackup(data) {
+      return data.keys().hasAll([
+          'ownerId', 'userName', 'voiceName', 'memoryEnabled',
+          'showSubtitles', 'cameraAutoStream', 'sceneTheme',
+          'gestureIntensity', 'createdAt', 'updatedAt'
+        ]) &&
+        data.keys().hasOnly([
+          'ownerId', 'userName', 'voiceName', 'memoryEnabled',
+          'showSubtitles', 'cameraAutoStream', 'sceneTheme',
+          'gestureIntensity', 'createdAt', 'updatedAt'
+        ]) &&
+        data.ownerId is string && data.ownerId == request.auth.uid && isValidId(data.ownerId) &&
+        data.userName is string && data.userName.size() <= 80 &&
+        data.voiceName is string && data.voiceName.size() >= 1 && data.voiceName.size() <= 64 &&
+        data.memoryEnabled is bool &&
+        data.showSubtitles is bool &&
+        data.cameraAutoStream is bool &&
+        data.sceneTheme is string && data.sceneTheme in ['bedroom', 'park', 'sunset'] &&
+        (data.gestureIntensity is int || data.gestureIntensity is float) &&
+        data.gestureIntensity >= 0.3 && data.gestureIntensity <= 1.4 &&
+        data.createdAt is timestamp &&
+        data.updatedAt is timestamp;
+    }
+
+    function isValidMemoryNoteDoc(data) {
+      return data.keys().hasAll(['ownerId', 'fact', 'createdAt']) &&
+        data.keys().hasOnly(['ownerId', 'fact', 'createdAt']) &&
+        data.ownerId is string && data.ownerId == request.auth.uid && isValidId(data.ownerId) &&
+        data.fact is string && data.fact.size() >= 1 && data.fact.size() <= 200 &&
+        data.createdAt is timestamp;
+    }
+
+    function isValidChatMessageDoc(data) {
+      return data.keys().hasAll(['ownerId', 'role', 'text', 'emotion', 'hasImage', 'timestampMs', 'createdAt']) &&
+        data.keys().hasOnly(['ownerId', 'role', 'text', 'emotion', 'hasImage', 'timestampMs', 'createdAt']) &&
+        data.ownerId is string && data.ownerId == request.auth.uid && isValidId(data.ownerId) &&
+        data.role is string && data.role in ['user', 'marin'] &&
+        data.text is string && data.text.size() >= 1 && data.text.size() <= 2000 &&
+        data.emotion is string && data.emotion in ['happy', 'laughing', 'blushing', 'curious', 'surprised', 'sad', 'loving', 'neutral'] &&
+        data.hasImage is bool &&
+        (data.timestampMs is int || data.timestampMs is float) && data.timestampMs >= 0 &&
+        data.createdAt is timestamp;
+    }
+
+    // /users/{userId} (Strict PII isolation: owner get/write only, no public list)
+    match /users/{userId} {
+      allow get: if isValidId(userId) && isOwner(userId);
+      allow list: if false;
+      allow create: if isValidId(userId) && isOwner(userId) &&
+        isValidUserProfile(incoming(), userId) &&
+        incoming().createdAt == request.time &&
+        incoming().updatedAt == request.time;
+      allow update: if isValidId(userId) && isOwner(userId) &&
+        isValidUserProfile(incoming(), userId) &&
+        incoming().uid == existing().uid &&
+        incoming().createdAt == existing().createdAt &&
+        incoming().updatedAt == request.time &&
+        incoming().diff(existing()).affectedKeys().hasOnly(['displayName', 'email', 'photoURL', 'updatedAt']);
+      allow delete: if isValidId(userId) && isOwner(userId);
+
+      // /users/{userId}/backups/{backupId}
+      match /backups/{backupId} {
+        allow get: if isOwner(userId) && isValidId(userId) && isValidId(backupId) && parentUserExists(userId);
+        allow list: if isOwner(userId) && isValidId(userId) && existing().ownerId == request.auth.uid;
+        allow create: if isOwner(userId) && isValidId(userId) && isValidId(backupId) &&
+          isValidCompanionBackup(incoming()) &&
+          incoming().createdAt == request.time &&
+          incoming().updatedAt == request.time &&
+          parentUserExists(userId);
+        allow update: if isOwner(userId) && isValidId(userId) && isValidId(backupId) &&
+          isValidCompanionBackup(incoming()) &&
+          incoming().ownerId == existing().ownerId &&
+          incoming().createdAt == existing().createdAt &&
+          incoming().updatedAt == request.time &&
+          incoming().diff(existing()).affectedKeys().hasOnly([
+            'userName', 'voiceName', 'memoryEnabled', 'showSubtitles',
+            'cameraAutoStream', 'sceneTheme', 'gestureIntensity', 'updatedAt'
+          ]) &&
+          parentUserExists(userId);
+        allow delete: if isOwner(userId) && isValidId(userId) && isValidId(backupId) && parentUserExists(userId);
+      }
+
+      // /users/{userId}/memories/{memoryId}
+      match /memories/{memoryId} {
+        allow get: if isOwner(userId) && isValidId(userId) && isValidId(memoryId) && parentUserExists(userId);
+        allow list: if isOwner(userId) && isValidId(userId) && existing().ownerId == request.auth.uid;
+        allow create: if isOwner(userId) && isValidId(userId) && isValidId(memoryId) &&
+          isValidMemoryNoteDoc(incoming()) &&
+          incoming().createdAt == request.time &&
+          parentUserExists(userId);
+        allow update: if false;
+        allow delete: if isOwner(userId) && isValidId(userId) && isValidId(memoryId) && parentUserExists(userId);
+      }
+
+      // /users/{userId}/messages/{messageId}
+      match /messages/{messageId} {
+        allow get: if isOwner(userId) && isValidId(userId) && isValidId(messageId) && parentUserExists(userId);
+        allow list: if isOwner(userId) && isValidId(userId) && existing().ownerId == request.auth.uid;
+        allow create: if isOwner(userId) && isValidId(userId) && isValidId(messageId) &&
+          isValidChatMessageDoc(incoming()) &&
+          incoming().createdAt == request.time &&
+          parentUserExists(userId);
+        allow update: if false;
+        allow delete: if isOwner(userId) && isValidId(userId) && isValidId(messageId) && parentUserExists(userId);
+      }
+    }
+  }
+}

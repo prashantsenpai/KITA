@@ -1,6 +1,7 @@
 import React, { useEffect, useRef, useState } from "react";
-import { RotateCcw, Trash2, Upload, Volume2, X } from "lucide-react";
+import { Cloud, LogOut, RefreshCw, RotateCcw, Trash2, Upload, Volume2, X } from "lucide-react";
 import type { CompanionSettings, MemoryNote, SceneTheme, VoiceOption } from "../types";
+import cuteLogoImg from "../assets/images/kita_cute_logo_1797429980785.jpg";
 
 interface SettingsModalProps {
   open: boolean;
@@ -14,6 +15,11 @@ interface SettingsModalProps {
   customModelName: string | null;
   onUploadModelFile: (file: File) => void;
   onResetDefaultModel: () => void;
+  userEmail?: string | null;
+  backupStatus?: "idle" | "syncing" | "synced" | "error";
+  lastBackupTime?: string | null;
+  onBackupNow?: () => void;
+  onSignOut?: () => void;
 }
 
 const FALLBACK_VOICES: VoiceOption[] = [
@@ -36,6 +42,11 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
   customModelName,
   onUploadModelFile,
   onResetDefaultModel,
+  userEmail,
+  backupStatus = "idle",
+  lastBackupTime,
+  onBackupNow,
+  onSignOut,
 }) => {
   const [voices, setVoices] = useState<VoiceOption[]>(FALLBACK_VOICES);
   const [loadingVoices, setLoadingVoices] = useState(false);
@@ -82,13 +93,20 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
       <div className="w-full md:max-w-xl max-h-[90dvh] bg-[#FAF7F2] rounded-t-3xl md:rounded-2xl shadow-2xl border border-stone-200 flex flex-col overflow-hidden">
         {/* Header */}
         <div className="flex items-center justify-between px-6 py-4 border-b border-stone-200 shrink-0">
-          <div>
-            <h2 className="font-display text-lg font-bold text-stone-900">
-              Companion Settings
-            </h2>
-            <p className="text-xs text-stone-500">
-              Marin Kitagawa · Voice, memory, and 3D model preferences
-            </p>
+          <div className="flex items-center gap-3">
+            <img
+              src={cuteLogoImg}
+              alt="Kita Logo"
+              className="w-9 h-9 rounded-xl object-cover border border-rose-200 shrink-0"
+            />
+            <div>
+              <h2 className="font-display text-lg font-bold text-stone-900">
+                Companion Settings
+              </h2>
+              <p className="text-xs text-stone-500">
+                Marin Kitagawa · Voice, memory, and Google cloud backup
+              </p>
+            </div>
           </div>
           <button
             type="button"
@@ -389,6 +407,56 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
               </button>
             </div>
           </section>
+
+          {/* Google Cloud Backup Account */}
+          {userEmail && (
+            <section className="p-4 rounded-2xl bg-white border border-stone-200/80 space-y-3">
+              <div className="flex items-center justify-between gap-3">
+                <div className="flex items-center gap-2.5 min-w-0">
+                  <Cloud className="w-4 h-4 text-rose-600 shrink-0" />
+                  <div className="min-w-0">
+                    <h3 className="font-display text-sm font-semibold text-stone-900">
+                      Google Cloud Backup
+                    </h3>
+                    <p className="text-xs text-stone-500 truncate">{userEmail}</p>
+                  </div>
+                </div>
+                <span className="text-xs font-medium text-stone-600 shrink-0">
+                  {backupStatus === "syncing"
+                    ? "Syncing..."
+                    : backupStatus === "error"
+                    ? "Sync paused"
+                    : lastBackupTime
+                    ? `Saved ${lastBackupTime}`
+                    : "Synced"}
+                </span>
+              </div>
+
+              <div className="flex flex-wrap items-center gap-2 pt-1">
+                {onBackupNow && (
+                  <button
+                    type="button"
+                    disabled={backupStatus === "syncing"}
+                    onClick={onBackupNow}
+                    className="min-h-[40px] px-3.5 py-2 rounded-xl bg-rose-600 hover:bg-rose-500 disabled:opacity-60 text-white text-xs font-medium flex items-center gap-1.5 transition-colors"
+                  >
+                    <RefreshCw className="w-3.5 h-3.5" />
+                    <span>Back up now</span>
+                  </button>
+                )}
+                {onSignOut && (
+                  <button
+                    type="button"
+                    onClick={onSignOut}
+                    className="min-h-[40px] px-3.5 py-2 rounded-xl border border-stone-300 hover:bg-stone-100 text-stone-700 text-xs font-medium flex items-center gap-1.5 transition-colors"
+                  >
+                    <LogOut className="w-3.5 h-3.5" />
+                    <span>Sign out</span>
+                  </button>
+                )}
+              </div>
+            </section>
+          )}
         </div>
 
         {/* Footer */}
