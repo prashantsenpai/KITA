@@ -8,6 +8,11 @@ interface MarinCanvasProps {
   gesture?: AvatarGesture;
   mouthOpenRef: React.MutableRefObject<number>;
   vowelWeightsRef?: React.MutableRefObject<VowelWeights>;
+  faceLookTargetRef?: React.MutableRefObject<{
+    x: number;
+    y: number;
+    active: boolean;
+  }>;
   isSpeaking: boolean;
   isListening: boolean;
   gestureIntensity: number;
@@ -21,6 +26,7 @@ export const MarinCanvas: React.FC<MarinCanvasProps> = ({
   gesture = "idle",
   mouthOpenRef,
   vowelWeightsRef,
+  faceLookTargetRef,
   isSpeaking,
   isListening,
   gestureIntensity,
@@ -33,6 +39,7 @@ export const MarinCanvas: React.FC<MarinCanvasProps> = ({
   const [loadProgress, setLoadProgress] = useState(0);
   const [loadingModel, setLoadingModel] = useState(true);
   const [loadError, setLoadError] = useState<string | null>(null);
+  const [reloadNonce, setReloadNonce] = useState(0);
 
   const propsRef = useRef({
     emotion,
@@ -87,11 +94,18 @@ export const MarinCanvas: React.FC<MarinCanvasProps> = ({
     });
     resizeObserver.observe(container);
 
+    const pointerLookRef = { x: 0, y: 0 };
+
     let syncId = 0;
     const syncAudioMouth = () => {
+      const face = faceLookTargetRef?.current;
+      const lookX = face?.active ? face.x : pointerLookRef.x;
+      const lookY = face?.active ? face.y : pointerLookRef.y;
       controller.updateState({
         mouthOpen: mouthOpenRef.current,
         ...(vowelWeightsRef ? { vowels: vowelWeightsRef.current } : {}),
+        lookTargetX: lookX,
+        lookTargetY: lookY,
         emotion: propsRef.current.emotion,
         gesture: propsRef.current.gesture,
         isSpeaking: propsRef.current.isSpeaking,
@@ -106,16 +120,13 @@ export const MarinCanvas: React.FC<MarinCanvasProps> = ({
     const onPointerMove = (e: PointerEvent) => {
       const rect = container.getBoundingClientRect();
       if (rect.width === 0 || rect.height === 0) return;
-      const nx = ((e.clientX - rect.left) / rect.width) * 2 - 1;
-      const ny = -(((e.clientY - rect.top) / rect.height) * 2 - 1);
-      controller.updateState({
-        lookTargetX: nx,
-        lookTargetY: ny,
-      });
+      pointerLookRef.x = ((e.clientX - rect.left) / rect.width) * 2 - 1;
+      pointerLookRef.y = -(((e.clientY - rect.top) / rect.height) * 2 - 1);
     };
 
     const onPointerLeave = () => {
-      controller.updateState({ lookTargetX: 0, lookTargetY: 0 });
+      pointerLookRef.x = 0;
+      pointerLookRef.y = 0;
     };
 
     window.addEventListener("pointermove", onPointerMove, { passive: true });
@@ -131,7 +142,7 @@ export const MarinCanvas: React.FC<MarinCanvasProps> = ({
       controller.dispose();
       controllerRef.current = null;
     };
-  }, [mouthOpenRef, vowelWeightsRef]);
+  }, [mouthOpenRef, vowelWeightsRef, faceLookTargetRef]);
 
   // Load or swap VRM/GLB model whenever modelUrl changes
   useEffect(() => {
@@ -153,8 +164,8 @@ export const MarinCanvas: React.FC<MarinCanvasProps> = ({
         }
       })
       .catch((err) => {
-        console.error("Failed loading VRM model:", err);
         if (!cancelled) {
+          console.error("Failed loading VRM model:", err);
           setLoadError(
             err instanceof Error ? err.message : "Could not load 3D character model."
           );
@@ -165,7 +176,7 @@ export const MarinCanvas: React.FC<MarinCanvasProps> = ({
     return () => {
       cancelled = true;
     };
-  }, [modelUrl]);
+  }, [modelUrl, reloadNonce]);
 
   useEffect(() => {
     controllerRef.current?.updateState({
@@ -191,7 +202,7 @@ export const MarinCanvas: React.FC<MarinCanvasProps> = ({
       {loadingModel && !contextLost && (
         <div className="absolute inset-0 flex flex-col items-center justify-center bg-[#12101B]/92 pointer-events-none px-6 text-center">
           <img
-            src="/assets/aistudio/WhatsApp_Image_2026-12-15_at_11.21.12_PM_dede53a9.jpeg"
+            src="assets/aistudio/WhatsApp_Image_2026-12-15_at_11.21.12_PM_dede53a9.jpeg"
             alt="Marin Kitagawa"
             className="w-24 h-24 rounded-full object-cover border-2 border-rose-400/75 shadow-lg"
           />
@@ -207,13 +218,22 @@ export const MarinCanvas: React.FC<MarinCanvasProps> = ({
       {(contextLost || loadError) && (
         <div className="absolute inset-0 flex flex-col items-center justify-center bg-[#12101B] p-6 text-center">
           <img
-            src="/assets/aistudio/WhatsApp_Image_2026-12-15_at_11.21.12_PM_dede53a9.jpeg"
+            src="assets/aistudio/WhatsApp_Image_2026-12-15_at_11.21.12_PM_dede53a9.jpeg"
             alt="Marin Kitagawa"
             className="w-56 h-56 rounded-3xl object-cover shadow-lg border border-white/15"
           />
           <p className="mt-4 text-sm font-medium text-stone-200">
             {loadError || "Marin Kitagawa 3D viewport paused — 2D portrait active"}
           </p>
+          {loadError && !contextLost && (
+            <button
+              type="button"
+              onClick={() => setReloadNonce((n) => n + 1)}
+              className="mt-4 min-h-[42px] px-4 py-2 rounded-2xl bg-rose-600 hover:bg-rose-500 text-white text-xs font-semibold transition-colors"
+            >
+              Retry 3D Model
+            </button>
+          )}
         </div>
       )}
     </div>

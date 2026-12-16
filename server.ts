@@ -109,9 +109,58 @@ Real-Time Camera & Body Reactions:
 - Never ask for API keys or technical info.${memorySection}${historySection}`;
 }
 
+function extractCleanErrorMessage(err: unknown, fallback: string): string {
+  const raw =
+    err instanceof Error
+      ? err.message
+      : typeof err === "string"
+        ? err
+        : fallback;
+
+  // Try extracting embedded JSON message if present (e.g. 'error: {"error":{"message":"..."}}')
+  const jsonStart = raw.indexOf("{");
+  if (jsonStart !== -1) {
+    try {
+      const parsed = JSON.parse(raw.slice(jsonStart)) as {
+        message?: string;
+        error?: { message?: string; status?: string };
+      };
+      const nested = parsed?.error?.message || parsed?.message;
+      if (nested && typeof nested === "string") {
+        return nested.replace(/\s+/g, " ").trim();
+      }
+    } catch {
+      // fall through to single-line normalization
+    }
+  }
+
+  return raw.replace(/\s+/g, " ").trim() || fallback;
+}
+
+function isRateLimitError(err: unknown): boolean {
+  const msg = extractCleanErrorMessage(err, "").toLowerCase();
+  return (
+    msg.includes("429") ||
+    msg.includes("rate limit") ||
+    msg.includes("resource_exhausted") ||
+    msg.includes("quota")
+  );
+}
+
 async function startServer() {
   const app = express();
   app.use(express.json({ limit: "4mb" }));
+
+  app.use("/api", (_req, res, next) => {
+    res.setHeader("Access-Control-Allow-Origin", "*");
+    res.setHeader("Access-Control-Allow-Methods", "GET, POST, OPTIONS");
+    res.setHeader("Access-Control-Allow-Headers", "Content-Type");
+    if (_req.method === "OPTIONS") {
+      res.status(204).end();
+      return;
+    }
+    next();
+  });
 
   app.get("/api/health", (_req, res) => {
     res.json({
@@ -240,10 +289,12 @@ async function startServer() {
 
       res.json({ voices: femaleVoices });
     } catch (error) {
-      console.error("Failed to list Live voices:", error);
-      res.status(502).json({
-        error: error instanceof Error ? error.message : "Failed to load voices from Gemini API.",
-      });
+      const cleanMsg = extractCleanErrorMessage(
+        error,
+        "Failed to load voices from Gemini API."
+      );
+      console.error("Failed to list Live voices:", cleanMsg);
+      res.status(502).json({ error: cleanMsg });
     }
   });
 
@@ -300,33 +351,54 @@ async function startServer() {
         text: message?.trim() || "Look at what I'm showing you!",
       });
 
-      const interaction = await ai.interactions.create({
-        model: "gemini-4-hydrogen",
-        input: inputContent.length === 1 && inputContent[0].type === "text" ? inputContent[0].text : inputContent,
-        system_instruction: `${systemInstruction}\n\nReturn JSON with: "reply" (your spoken-style response), "emotion" (one of: "happy", "laughing", "blushing", "curious", "surprised", "sad", "loving"), "gesture" (one of: "idle", "wave", "hide_face", "shy", "curious", "surprised", "laugh", "nod" — use "hide_face" with "blushing" whenever the user flirts or compliments you!), and "memoryFact" (a short personal fact learned from the user in this turn, or empty string if none).`,
-        generation_config: { thinking_level: "low" },
-        store: false,
-        response_format: {
-          type: "text",
-          mime_type: "application/json",
-          schema: {
-            type: "object",
-            properties: {
-              reply: { type: "string" },
-              emotion: {
-                type: "string",
-                enum: ["happy", "laughing", "blushing", "curious", "surprised", "sad", "loving"],
-              },
-              gesture: {
-                type: "string",
-                enum: ["idle", "wave", "hide_face", "shy", "curious", "surprised", "laugh", "nod"],
-              },
-              memoryFact: { type: "string" },
+      const chatInput =
+        inputContent.length === 1 && inputContent[0].type === "text"
+          ? inputContent[0].text
+          : inputContent;
+      const chatSystemInstruction = `${systemInstruction}\n\nReturn JSON with: "reply" (your spoken-style response), "emotion" (one of: "happy", "laughing", "blushing", "curious", "surprised", "sad", "loving"), "gesture" (one of: "idle", "wave", "hide_face", "shy", "curious", "surprised", "laugh", "nod" — use "hide_face" with "blushing" whenever the user flirts or compliments you!), and "memoryFact" (a short personal fact learned from the user in this turn, or empty string if none).`;
+      const chatResponseFormat = {
+        type: "text" as const,
+        mime_type: "application/json",
+        schema: {
+          type: "object",
+          properties: {
+            reply: { type: "string" },
+            emotion: {
+              type: "string",
+              enum: ["happy", "laughing", "blushing", "curious", "surprised", "sad", "loving"],
             },
-            required: ["reply", "emotion", "gesture", "memoryFact"],
+            gesture: {
+              type: "string",
+              enum: ["idle", "wave", "hide_face", "shy", "curious", "surprised", "laugh", "nod"],
+            },
+            memoryFact: { type: "string" },
           },
+          required: ["reply", "emotion", "gesture", "memoryFact"],
         },
-      });
+      };
+
+      let interaction;
+      try {
+        interaction = await ai.interactions.create({
+          model: "gemini-4-hydrogen",
+          input: chatInput,
+          system_instruction: chatSystemInstruction,
+          generation_config: { thinking_level: "low" },
+          store: false,
+          response_format: chatResponseFormat,
+        });
+      } catch (primaryErr) {
+        if (!isRateLimitError(primaryErr)) {
+          throw primaryErr;
+        }
+        interaction = await ai.interactions.create({
+          model: "gemini-3.5-flash-lite",
+          input: chatInput,
+          system_instruction: chatSystemInstruction,
+          store: false,
+          response_format: chatResponseFormat,
+        });
+      }
 
       const parsed = JSON.parse(interaction.output_text?.trim() || "{}") as {
         reply?: string;
@@ -342,9 +414,10 @@ async function startServer() {
         memoryFact: parsed.memoryFact || "",
       });
     } catch (error) {
-      console.error("Chat API error:", error);
-      res.status(502).json({
-        error: error instanceof Error ? error.message : "Failed to reach Gemini API.",
+      const cleanMsg = extractCleanErrorMessage(error, "Failed to reach Gemini API.");
+      console.error("Chat API error:", cleanMsg);
+      res.status(isRateLimitError(error) ? 429 : 502).json({
+        error: cleanMsg,
       });
     }
   });
@@ -390,13 +463,12 @@ async function startServer() {
           : "Look closely at this frame. ONLY set shouldReact=true if the user is clearly waving a hand at you, making a heart/kiss gesture, or holding an object directly toward the lens. For normal sitting, subtle movement, or empty frames, ALWAYS set shouldReact=false and reply='' so you stay quiet. Keep any reaction under 12 words.";
 
       const interaction = await ai.interactions.create({
-        model: "gemini-4-hydrogen",
+        model: "gemini-3.5-flash-lite",
         input: [
           { type: "image", mime_type: "image/jpeg", data: imageBase64 },
           { type: "text", text: promptText },
         ],
         system_instruction: `${systemInstruction}\n\nReturn JSON with: "shouldReact" (boolean), "reply" (max 1 short sentence under 12 words, empty string if shouldReact is false), "emotion" (one of: "happy", "laughing", "blushing", "curious", "surprised", "sad", "loving"), "gesture" (one of: "idle", "wave", "hide_face", "shy", "curious", "surprised", "laugh", "nod").`,
-        generation_config: { thinking_level: "low" },
         store: false,
         response_format: {
           type: "text",
@@ -434,9 +506,10 @@ async function startServer() {
         gesture: parsed.gesture || "idle",
       });
     } catch (error) {
-      console.error("Vision react error:", error);
-      res.status(502).json({
-        error: error instanceof Error ? error.message : "Failed to inspect camera frame.",
+      const cleanMsg = extractCleanErrorMessage(error, "Failed to inspect camera frame.");
+      console.error("Vision react error:", cleanMsg);
+      res.status(isRateLimitError(error) ? 429 : 502).json({
+        error: cleanMsg,
       });
     }
   });
@@ -486,7 +559,7 @@ async function startServer() {
       };
       res.json({ facts: Array.isArray(parsed.facts) ? parsed.facts.slice(0, 3) : [] });
     } catch (error) {
-      console.error("Memory extraction error:", error);
+      console.error("Memory extraction error:", extractCleanErrorMessage(error, "Memory extract failed"));
       res.json({ facts: [] });
     }
   });
@@ -553,7 +626,7 @@ async function startServer() {
 
           const voiceName = msg.voiceName || "achernar";
 
-          session = await liveAi.live.connect({
+          const connectedSession = await liveAi.live.connect({
             model: "gemini-4-live",
             config: {
               responseModalities: [Modality.AUDIO],
@@ -568,11 +641,6 @@ async function startServer() {
               systemInstruction,
             },
             callbacks: {
-              onopen: () => {
-                if (!isClosing) {
-                  sendToClient({ type: "ready" });
-                }
-              },
               onmessage: (message: LiveServerMessage) => {
                 for (const call of message.toolCall?.functionCalls ?? []) {
                   if (call.name === "perform_avatar_reaction") {
@@ -636,10 +704,11 @@ async function startServer() {
                 }
               },
               onerror: (err) => {
-                console.error("Gemini Live session error:", err);
+                const cleanMsg = extractCleanErrorMessage(err, "Live voice connection error.");
+                console.error("Gemini Live session error:", cleanMsg);
                 sendToClient({
                   type: "error",
-                  message: err instanceof Error ? err.message : "Live voice connection error.",
+                  message: cleanMsg,
                 });
               },
               onclose: (ev) => {
@@ -652,6 +721,18 @@ async function startServer() {
               },
             },
           });
+
+          if (isClosing) {
+            try {
+              connectedSession.close();
+            } catch {
+              // ignore
+            }
+            return;
+          }
+
+          session = connectedSession;
+          sendToClient({ type: "ready" });
         } else if (msg.type === "audio" && msg.data && session) {
           session.sendRealtimeInput({
             audio: { data: msg.data, mimeType: "audio/pcm;rate=16000" },
@@ -661,7 +742,10 @@ async function startServer() {
             video: { data: msg.data, mimeType: "image/jpeg" },
           });
         } else if (msg.type === "text" && msg.text && session) {
-          session.sendRealtimeInput({ text: msg.text });
+          session.sendClientContent({
+            turns: [{ role: "user", parts: [{ text: msg.text }] }],
+            turnComplete: true,
+          });
         } else if (msg.type === "contextUpdate" && session) {
           const systemInstruction = buildMarinSystemInstruction({
             userName: msg.userName,
@@ -672,10 +756,11 @@ async function startServer() {
           session.sendContextUpdate({ systemInstruction });
         }
       } catch (err) {
-        console.error("WebSocket message handling error:", err);
+        const cleanMsg = extractCleanErrorMessage(err, "Failed to process live message.");
+        console.error("WebSocket message handling error:", cleanMsg);
         sendToClient({
           type: "error",
-          message: err instanceof Error ? err.message : "Failed to process live message.",
+          message: cleanMsg,
         });
       }
     });

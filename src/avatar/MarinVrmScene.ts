@@ -286,6 +286,9 @@ export class MarinVrmScene {
   private readonly blushTex: THREE.CanvasTexture;
   private readonly blushMat: THREE.MeshBasicMaterial;
   private blushGroup: THREE.Group | null = null;
+  private hasVroidFaceMorphs = false;
+  private isVrm0 = true;
+  private headRestY = 1.46;
   private faceMorphTargets: Array<{
     mesh: THREE.SkinnedMesh;
     dict: Record<string, number>;
@@ -296,7 +299,7 @@ export class MarinVrmScene {
   private readonly tempScale = new THREE.Vector3();
   private readonly tempVec = new THREE.Vector3();
 
-  private clock = new THREE.Clock();
+  private timer = new THREE.Timer();
   private frameId = 0;
   private disposed = false;
   private currentTheme: SceneTheme;
@@ -309,8 +312,15 @@ export class MarinVrmScene {
   private shyBrowWeight = 0;
   private wideEyeWeight = 0;
   private shyMouthWeight = 0;
+  private smileLipWeight = 0;
+  private closeLipWeight = 0;
+  private eyeJoyWeight = 0;
+  private eyeFunWeight = 0;
+  private eyeSorrowWeight = 0;
+  private browJoyWeight = 0;
+  private browSurprisedWeight = 0;
   private exprWeights: Record<string, number> = {
-    happy: 0.25,
+    happy: 0,
     angry: 0,
     sad: 0,
     relaxed: 0,
@@ -378,7 +388,7 @@ export class MarinVrmScene {
     this.renderer.toneMapping = THREE.ACESFilmicToneMapping;
     this.renderer.toneMappingExposure = 1.02;
     this.renderer.shadowMap.enabled = !this.isSoftwareGl;
-    this.renderer.shadowMap.type = THREE.PCFSoftShadowMap;
+    this.renderer.shadowMap.type = THREE.PCFShadowMap;
     container.appendChild(this.renderer.domElement);
 
     // OrbitControls for smooth inspection & zoom
@@ -861,27 +871,50 @@ export class MarinVrmScene {
     url: string,
     onProgress?: (percent: number) => void
   ): Promise<void> {
-    const loader = new GLTFLoader();
-    loader.crossOrigin = "anonymous";
-    loader.register((parser) => new VRMLoaderPlugin(parser));
+    const loadOnce = () => {
+      const loader = new GLTFLoader();
+      loader.crossOrigin = "anonymous";
+      loader.register((parser) => new VRMLoaderPlugin(parser));
+      return new Promise<{
+        scene: THREE.Group;
+        userData: { vrm?: VRM };
+      }>((resolve, reject) => {
+        loader.load(
+          url,
+          (loaded) =>
+            resolve(
+              loaded as unknown as { scene: THREE.Group; userData: { vrm?: VRM } }
+            ),
+          (xhr) => {
+            if (xhr.total > 0 && onProgress) {
+              onProgress(Math.min(99, Math.round((xhr.loaded / xhr.total) * 100)));
+            }
+          },
+          (err) => reject(err)
+        );
+      });
+    };
 
-    const gltf = await new Promise<{
-      scene: THREE.Group;
-      userData: { vrm?: VRM };
-    }>((resolve, reject) => {
-      loader.load(
-        url,
-        (loaded) => resolve(loaded as unknown as { scene: THREE.Group; userData: { vrm?: VRM } }),
-        (xhr) => {
-          if (xhr.total > 0 && onProgress) {
-            onProgress(Math.min(99, Math.round((xhr.loaded / xhr.total) * 100)));
-          }
-        },
-        (err) => reject(err)
-      );
-    });
+    let gltf: { scene: THREE.Group; userData: { vrm?: VRM } } | null = null;
+    let lastError: unknown = null;
+    for (let attempt = 0; attempt < 3; attempt++) {
+      if (this.disposed) return;
+      try {
+        gltf = await loadOnce();
+        break;
+      } catch (err) {
+        lastError = err;
+        if (this.disposed || attempt === 2) break;
+        await new Promise((r) => window.setTimeout(r, 700 * (attempt + 1)));
+      }
+    }
 
     if (this.disposed) return;
+    if (!gltf) {
+      throw lastError instanceof Error
+        ? lastError
+        : new Error("Failed to fetch 3D model.");
+    }
 
     // Clear previous model if any
     if (this.blushGroup) {
@@ -894,6 +927,7 @@ export class MarinVrmScene {
       this.blushGroup = null;
     }
     this.faceMorphTargets = [];
+    this.hasVroidFaceMorphs = false;
 
     if (this.vrm) {
       this.scene.remove(this.vrm.scene);
@@ -910,8 +944,30 @@ export class MarinVrmScene {
     if (vrm) {
       VRMUtils.removeUnnecessaryVertices(gltf.scene);
       VRMUtils.combineSkeletons(gltf.scene);
-      VRMUtils.combineMorphs(vrm);
       VRMUtils.rotateVRM0(vrm);
+      this.isVrm0 = vrm.meta?.metaVersion === "0" || Math.abs(vrm.scene.rotation.y) > 0.5;
+
+      // Some VRM0 exports put numeric indices ("0".."56") on mesh.extras.targetNames
+      // while storing actual VRoid morph names (e.g. "Fcl_MTH_Up", "Fcl_EYE_Joy") on primitives.
+      const gltfJson = (
+        gltf as unknown as {
+          parser?: {
+            json?: {
+              meshes?: Array<{
+                primitives?: Array<{ extras?: { targetNames?: string[] } }>;
+              }>;
+            };
+          };
+        }
+      ).parser?.json;
+      const fallbackTargetNames: string[] = [];
+      for (const m of gltfJson?.meshes ?? []) {
+        for (const p of m.primitives ?? []) {
+          if (p.extras?.targetNames && p.extras.targetNames.length > fallbackTargetNames.length) {
+            fallbackTargetNames.splice(0, fallbackTargetNames.length, ...p.extras.targetNames);
+          }
+        }
+      }
 
       vrm.scene.traverse((obj) => {
         obj.frustumCulled = false;
@@ -920,9 +976,26 @@ export class MarinVrmScene {
           obj.receiveShadow = true;
           const skinned = obj as THREE.SkinnedMesh;
           if (skinned.morphTargetDictionary && skinned.morphTargetInfluences) {
+            const resolvedDict: Record<string, number> = {
+              ...skinned.morphTargetDictionary,
+            };
+            if (fallbackTargetNames.length > 0) {
+              for (let i = 0; i < fallbackTargetNames.length; i++) {
+                const name = fallbackTargetNames[i];
+                if (name && resolvedDict[name] === undefined && i < skinned.morphTargetInfluences.length) {
+                  resolvedDict[name] = i;
+                }
+              }
+            }
+            if (
+              resolvedDict["Fcl_MTH_Up"] !== undefined ||
+              resolvedDict["Fcl_EYE_Joy"] !== undefined
+            ) {
+              this.hasVroidFaceMorphs = true;
+            }
             this.faceMorphTargets.push({
               mesh: skinned,
-              dict: skinned.morphTargetDictionary,
+              dict: resolvedDict,
             });
           }
         }
@@ -980,9 +1053,11 @@ export class MarinVrmScene {
     const headNode = vrm.humanoid?.getNormalizedBoneNode("head");
     if (headNode) {
       headNode.getWorldPosition(this.tempVec);
+      this.headRestY = this.tempVec.y;
       const focusY = this.tempVec.y - 0.14;
       this.controls.target.set(0, focusY, 0);
       this.camera.position.set(0, focusY + 0.08, 1.32);
+      this.lookAtTarget.position.set(0, this.headRestY, 1.65);
       this.controls.update();
       return;
     }
@@ -1117,12 +1192,26 @@ export class MarinVrmScene {
     node.rotation.z = THREE.MathUtils.damp(node.rotation.z, rz, lambda, dt);
   }
 
-  private updateVrmExpressions(t: number, dt: number): void {
+  private updateVrmExpressions(_t: number, dt: number): void {
     const em = this.vrm?.expressionManager;
     if (!em) return;
 
-    const { emotion, gesture, mouthOpen, isSpeaking } = this.state;
+    const { emotion, gesture, mouthOpen, vowels } = this.state;
     const isShy = emotion === "blushing" || gesture === "hide_face" || gesture === "shy";
+    const isLaughing = emotion === "laughing" || gesture === "laugh";
+    const isSurprised = emotion === "surprised" || gesture === "surprised";
+    const isCurious = emotion === "curious" || gesture === "curious";
+    const isSad = emotion === "sad";
+
+    // Only open mouth when Marin actually has audible voice output
+    const isAudible = mouthOpen > 0.02;
+    const targetMouth = isAudible ? THREE.MathUtils.clamp(mouthOpen, 0, 0.96) : 0;
+    const mouthDamp = targetMouth > this.smoothMouth ? 42 : 28;
+    this.smoothMouth = THREE.MathUtils.damp(this.smoothMouth, targetMouth, mouthDamp, dt);
+    if (!isAudible && this.smoothMouth < 0.008) {
+      this.smoothMouth = 0;
+    }
+    const mouthIsClosed = !isAudible && this.smoothMouth < 0.02;
 
     // Blinking
     this.blinkTimer -= dt;
@@ -1140,37 +1229,30 @@ export class MarinVrmScene {
       }
     }
 
-    // Emotion targets
-    const targetHappy =
-      emotion === "laughing" || gesture === "laugh"
-        ? 0.95
-        : gesture === "wave"
-        ? 0.72
-        : emotion === "loving"
-        ? 0.75
-        : emotion === "happy"
-        ? 0.5
-        : isShy
-        ? 0.36
-        : 0;
-    const targetRelaxed = emotion === "loving" || isShy ? 0.3 : 0;
-    const targetSad = emotion === "sad" ? 0.85 : 0;
-    const targetSurprised =
-      emotion === "surprised" || gesture === "surprised" ? 0.85 : 0;
+    // Suppress blink only when laughing eyes are squinted shut
+    const effectiveBlink = isLaughing ? 0 : blinkVal;
+
+    // On VRoid models (like marin_kitagawa.vrm), VRM0 presets "happy"/"relaxed"/"sad"/"Surprised"
+    // map to Fcl_ALL_* which forcefully drop the lower jaw and open the mouth even when silent.
+    // Keep those at 0 and instead drive eyes/brows + closed-lip smile morphs cleanly.
+    const targetHappy = this.hasVroidFaceMorphs
+      ? 0
+      : isAudible && (isLaughing || gesture === "wave" || emotion === "loving" || emotion === "happy")
+      ? 0.35
+      : 0;
+    const targetRelaxed = this.hasVroidFaceMorphs ? 0 : isAudible && (emotion === "loving" || isShy) ? 0.25 : 0;
+    const targetSad = this.hasVroidFaceMorphs ? 0 : isSad && isAudible ? 0.6 : 0;
+    const targetSurprised = this.hasVroidFaceMorphs ? 0 : isSurprised && isAudible ? 0.6 : 0;
     const targetAngry = 0;
 
-    // Suppress blink when laughing eyes are already squinted shut
-    const effectiveBlink =
-      emotion === "laughing" || gesture === "laugh" ? 0 : blinkVal;
-
-    this.exprWeights.happy = THREE.MathUtils.damp(this.exprWeights.happy, targetHappy, 10, dt);
-    this.exprWeights.relaxed = THREE.MathUtils.damp(this.exprWeights.relaxed, targetRelaxed, 10, dt);
-    this.exprWeights.sad = THREE.MathUtils.damp(this.exprWeights.sad, targetSad, 10, dt);
+    this.exprWeights.happy = THREE.MathUtils.damp(this.exprWeights.happy, targetHappy, 12, dt);
+    this.exprWeights.relaxed = THREE.MathUtils.damp(this.exprWeights.relaxed, targetRelaxed, 12, dt);
+    this.exprWeights.sad = THREE.MathUtils.damp(this.exprWeights.sad, targetSad, 12, dt);
     this.exprWeights.surprised = THREE.MathUtils.damp(this.exprWeights.surprised, targetSurprised, 12, dt);
-    this.exprWeights.angry = THREE.MathUtils.damp(this.exprWeights.angry, targetAngry, 10, dt);
+    this.exprWeights.angry = THREE.MathUtils.damp(this.exprWeights.angry, targetAngry, 12, dt);
     this.exprWeights.blink = effectiveBlink;
 
-    // 3D Cheek Blush opacity & layered face morph weights
+    // 3D Cheek Blush opacity
     const targetBlush =
       gesture === "hide_face"
         ? 0.9
@@ -1182,60 +1264,75 @@ export class MarinVrmScene {
     this.blushWeight = THREE.MathUtils.damp(this.blushWeight, targetBlush, 8, dt);
     this.blushMat.opacity = this.blushWeight;
 
-    const targetShyBrow = isShy ? 0.45 : 0;
-    const targetWideEye =
-      emotion === "curious" || gesture === "curious"
-        ? 0.35
-        : emotion === "surprised" || gesture === "surprised"
-        ? 0.65
+    // Clean eye, brow, and closed-lip morph weights
+    const targetEyeJoy = isLaughing
+      ? 0.9
+      : gesture === "wave"
+      ? 0.52
+      : emotion === "loving"
+      ? 0.36
+      : emotion === "happy"
+      ? 0.22
+      : isShy
+      ? 0.2
+      : 0;
+    const targetEyeFun = emotion === "loving" ? 0.35 : isShy ? 0.25 : 0;
+    const targetEyeSorrow = isSad ? 0.75 : 0;
+    const targetBrowJoy =
+      isLaughing || gesture === "wave" || emotion === "loving" || emotion === "happy"
+        ? 0.4
         : 0;
-    const targetShyMouth = isShy && !isSpeaking ? 0.38 : 0;
+    const targetBrowSurprised = isSurprised ? 0.75 : isCurious ? 0.28 : 0;
+    const targetShyBrow = isSad ? 0.75 : isShy ? 0.48 : 0;
+    const targetWideEye = isSurprised ? 0.72 : isCurious ? 0.35 : 0;
 
+    // Closed-mouth expressions ONLY when Marin is not speaking
+    const targetSmileLip = mouthIsClosed
+      ? isLaughing
+        ? 0.58
+        : gesture === "wave"
+        ? 0.48
+        : emotion === "loving"
+        ? 0.42
+        : emotion === "happy"
+        ? 0.32
+        : isShy
+        ? 0.16
+        : 0
+      : 0;
+    const targetCloseLip = mouthIsClosed ? 0.35 : 0;
+    const targetShyMouth = isShy && mouthIsClosed ? 0.36 : 0;
+
+    this.eyeJoyWeight = THREE.MathUtils.damp(this.eyeJoyWeight, targetEyeJoy, 10, dt);
+    this.eyeFunWeight = THREE.MathUtils.damp(this.eyeFunWeight, targetEyeFun, 10, dt);
+    this.eyeSorrowWeight = THREE.MathUtils.damp(this.eyeSorrowWeight, targetEyeSorrow, 10, dt);
+    this.browJoyWeight = THREE.MathUtils.damp(this.browJoyWeight, targetBrowJoy, 10, dt);
+    this.browSurprisedWeight = THREE.MathUtils.damp(this.browSurprisedWeight, targetBrowSurprised, 10, dt);
     this.shyBrowWeight = THREE.MathUtils.damp(this.shyBrowWeight, targetShyBrow, 9, dt);
     this.wideEyeWeight = THREE.MathUtils.damp(this.wideEyeWeight, targetWideEye, 10, dt);
-    this.shyMouthWeight = THREE.MathUtils.damp(this.shyMouthWeight, targetShyMouth, 9, dt);
+    this.smileLipWeight = isAudible
+      ? 0
+      : THREE.MathUtils.damp(this.smileLipWeight, targetSmileLip, 18, dt);
+    this.closeLipWeight = isAudible
+      ? 0
+      : THREE.MathUtils.damp(this.closeLipWeight, targetCloseLip, 24, dt);
+    this.shyMouthWeight = isAudible
+      ? 0
+      : THREE.MathUtils.damp(this.shyMouthWeight, targetShyMouth, 16, dt);
 
-    // Lip-sync driven directly by live vocal formant weights (zero synthetic oscillation)
-    const { vowels } = this.state;
-    const isAudible = mouthOpen > 0.025;
-    const targetMouth = isAudible
-      ? THREE.MathUtils.clamp(mouthOpen, 0, 0.92)
-      : emotion === "laughing" || gesture === "laugh"
-      ? 0.28 + Math.abs(Math.sin(t * 9)) * 0.24
-      : emotion === "surprised" || gesture === "surprised"
-      ? 0.26
-      : 0;
-
-    const mouthDamp = targetMouth > this.smoothMouth ? 34 : 22;
-    this.smoothMouth = THREE.MathUtils.damp(this.smoothMouth, targetMouth, mouthDamp, dt);
-
-    // Prevent joy/smile preset from over-stretching open mouth morphs on VRM0
-    const smileDamp = 1 - this.exprWeights.happy * 0.24;
+    // Lip-sync visemes: strictly 0 when silent, expressive & clearly open when speaking
+    const smileDamp = 1 - this.exprWeights.happy * 0.2;
     const scale = this.smoothMouth * smileDamp;
 
-    let targetAa = 0;
-    let targetIh = 0;
-    let targetOu = 0;
-    let targetEe = 0;
-    let targetOh = 0;
+    let targetAa = isAudible ? vowels.aa * scale : 0;
+    let targetIh = isAudible ? vowels.ih * scale : 0;
+    let targetOu = isAudible ? vowels.ou * scale : 0;
+    let targetEe = isAudible ? vowels.ee * scale : 0;
+    let targetOh = isAudible ? vowels.oh * scale : 0;
 
-    if (isAudible) {
-      targetAa = vowels.aa * scale;
-      targetIh = vowels.ih * scale;
-      targetOu = vowels.ou * scale;
-      targetEe = vowels.ee * scale;
-      targetOh = vowels.oh * scale;
-    } else if (emotion === "surprised" || gesture === "surprised") {
-      targetOh = this.smoothMouth * 0.85;
-    } else if (emotion === "laughing" || gesture === "laugh") {
-      targetAa = this.smoothMouth * 0.72;
-      targetIh = this.smoothMouth * 0.25;
-    }
-
-    // Clamp combined viseme sum <= 0.88 so lip geometry never clips
     const visemeSum = targetAa + targetIh + targetOu + targetEe + targetOh;
-    if (visemeSum > 0.88) {
-      const k = 0.88 / visemeSum;
+    if (visemeSum > 1.12) {
+      const k = 1.12 / visemeSum;
       targetAa *= k;
       targetIh *= k;
       targetOu *= k;
@@ -1243,17 +1340,24 @@ export class MarinVrmScene {
       targetOh *= k;
     }
 
-    const visemeDamp = 30;
+    const visemeDamp = 36;
     this.exprWeights.aa = THREE.MathUtils.damp(this.exprWeights.aa, targetAa, visemeDamp, dt);
     this.exprWeights.ih = THREE.MathUtils.damp(this.exprWeights.ih, targetIh, visemeDamp, dt);
     this.exprWeights.ou = THREE.MathUtils.damp(this.exprWeights.ou, targetOu, visemeDamp, dt);
     this.exprWeights.ee = THREE.MathUtils.damp(this.exprWeights.ee, targetEe, visemeDamp, dt);
     this.exprWeights.oh = THREE.MathUtils.damp(this.exprWeights.oh, targetOh, visemeDamp, dt);
 
+    if (!isAudible) {
+      if (this.exprWeights.aa < 0.005) this.exprWeights.aa = 0;
+      if (this.exprWeights.ih < 0.005) this.exprWeights.ih = 0;
+      if (this.exprWeights.ou < 0.005) this.exprWeights.ou = 0;
+      if (this.exprWeights.ee < 0.005) this.exprWeights.ee = 0;
+      if (this.exprWeights.oh < 0.005) this.exprWeights.oh = 0;
+    }
+
     em.setValue("happy", this.exprWeights.happy);
     em.setValue("relaxed", this.exprWeights.relaxed);
     em.setValue("sad", this.exprWeights.sad);
-    // VRM0 uses "Surprised" (capital S); VRM1 uses "surprised"
     em.setValue("Surprised", this.exprWeights.surprised);
     em.setValue("surprised", this.exprWeights.surprised);
     em.setValue("angry", this.exprWeights.angry);
@@ -1267,25 +1371,27 @@ export class MarinVrmScene {
 
   private applyExtraFaceMorphs(): void {
     if (this.faceMorphTargets.length === 0) return;
-    const isSad = this.state.emotion === "sad";
     for (const { mesh, dict } of this.faceMorphTargets) {
       const inf = mesh.morphTargetInfluences;
       if (!inf) continue;
 
-      const browSorrow = dict["Fcl_BRW_Sorrow"];
-      if (browSorrow !== undefined && !isSad) {
-        inf[browSorrow] = this.shyBrowWeight;
-      }
+      const setMorph = (name: string, val: number) => {
+        const idx = dict[name];
+        if (idx !== undefined && idx < inf.length) {
+          inf[idx] = val;
+        }
+      };
 
-      const eyeSpread = dict["Fcl_EYE_Spread"];
-      if (eyeSpread !== undefined) {
-        inf[eyeSpread] = this.wideEyeWeight;
-      }
-
-      const mouthSmall = dict["Fcl_MTH_Small"];
-      if (mouthSmall !== undefined) {
-        inf[mouthSmall] = this.shyMouthWeight;
-      }
+      setMorph("Fcl_EYE_Joy", this.eyeJoyWeight);
+      setMorph("Fcl_EYE_Fun", this.eyeFunWeight);
+      setMorph("Fcl_EYE_Sorrow", this.eyeSorrowWeight);
+      setMorph("Fcl_EYE_Spread", this.wideEyeWeight);
+      setMorph("Fcl_BRW_Joy", this.browJoyWeight);
+      setMorph("Fcl_BRW_Surprised", this.browSurprisedWeight);
+      setMorph("Fcl_BRW_Sorrow", this.shyBrowWeight);
+      setMorph("Fcl_MTH_Up", this.smileLipWeight);
+      setMorph("Fcl_MTH_Close", this.closeLipWeight);
+      setMorph("Fcl_MTH_Small", this.shyMouthWeight);
     }
   }
 
@@ -1307,87 +1413,97 @@ export class MarinVrmScene {
     const sway = Math.sin(t * 0.72);
     const isHidingFace = gesture === "hide_face";
     const isShyPose = isHidingFace || gesture === "shy" || emotion === "blushing";
+    const pitchSign = this.isVrm0 ? 1 : -1;
 
-    // LookAt target moves subtly with cursor/touch; glances shyly aside when blushing/hiding face
-    const targetLookX = isHidingFace ? -0.35 : isShyPose ? -0.22 : lookTargetX * 0.85;
-    const targetLookY = isHidingFace ? 1.18 : isShyPose ? 1.28 : 1.42 + lookTargetY * 0.45;
+    // LookAt target follows user (camera face or pointer); glances shyly aside only when hiding face
+    const clampedLookX = THREE.MathUtils.clamp(lookTargetX, -1, 1);
+    const clampedLookY = THREE.MathUtils.clamp(lookTargetY, -1, 1);
+    const targetLookX = isHidingFace ? -0.35 : clampedLookX * 0.95;
+    const targetLookY = isHidingFace
+      ? this.headRestY - 0.24
+      : this.headRestY + clampedLookY * 0.55;
     this.lookAtTarget.position.x = THREE.MathUtils.damp(
       this.lookAtTarget.position.x,
       targetLookX,
-      8,
+      10,
       dt
     );
     this.lookAtTarget.position.y = THREE.MathUtils.damp(
       this.lookAtTarget.position.y,
       targetLookY,
-      8,
+      10,
       dt
     );
 
-    // Spine & Chest breathing + gentle weight shift
+    // Spine & Chest breathing + gentle torso orientation toward the user
     const laughBounce =
       emotion === "laughing" || gesture === "laugh"
         ? Math.abs(Math.sin(t * 7.5)) * 0.04 * gi
         : 0;
     const spineLeanX =
       emotion === "surprised" || gesture === "surprised"
-        ? -0.06 * gi
+        ? 0.04 * gi * pitchSign
         : isHidingFace
-        ? 0.05 * gi
+        ? -0.05 * gi * pitchSign
         : emotion === "sad"
-        ? 0.06 * gi
+        ? -0.06 * gi * pitchSign
         : breath * 0.015;
+    const followTorsoY = isHidingFace ? -0.08 : clampedLookX * 0.14 + sway * 0.035;
 
     this.setBoneRotation(
       "spine",
       spineLeanX,
-      isHidingFace ? -0.08 : sway * 0.04,
+      followTorsoY,
       sway * 0.02,
       7,
       dt
     );
-    this.setBoneRotation("chest", breath * 0.022 + laughBounce, sway * 0.03, 0, 8, dt);
+    this.setBoneRotation("chest", breath * 0.022 + laughBounce, clampedLookX * 0.08 + sway * 0.025, 0, 8, dt);
 
-    // Head & Neck expressive motion
-    let headZ = sway * 0.03;
-    let headX = Math.sin(t * 1.1) * 0.02;
-    let headY = lookTargetX * 0.22;
+    // Head & Neck expressive motion — rotates directly to look at the user
+    const followYaw = clampedLookX * 0.5;
+    const followPitch = clampedLookY * 0.26 * pitchSign;
+    const followRoll = clampedLookX * 0.055;
+
+    let headZ = sway * 0.025 + followRoll;
+    let headX = Math.sin(t * 1.1) * 0.018 + followPitch;
+    let headY = followYaw;
 
     if (isHidingFace) {
       headZ = 0.14 * gi + Math.sin(t * 3.8) * 0.025;
-      headX = 0.15;
+      headX = -0.14 * pitchSign;
       headY = -0.14;
     } else if (gesture === "wave") {
-      headZ = -0.1 * gi;
-      headX = -0.02;
-      headY = lookTargetX * 0.18;
+      headZ = -0.08 * gi + followRoll;
+      headX = 0.03 * pitchSign + followPitch;
+      headY = followYaw;
     } else if (gesture === "nod") {
-      headX = Math.sin(t * 7.2) * 0.13 * gi;
-      headZ = 0.04;
+      headX = Math.sin(t * 7.2) * 0.12 * gi + followPitch;
+      headZ = 0.04 + followRoll;
     } else if (emotion === "curious" || gesture === "curious") {
-      headZ = 0.22 * gi;
-      headX = -0.03;
+      headZ = 0.2 * gi + followRoll;
+      headX = 0.03 * pitchSign + followPitch;
     } else if (isShyPose || emotion === "loving") {
-      headZ = 0.13 * gi;
-      headX = 0.09;
-      headY = -0.08;
+      headZ = 0.11 * gi + followRoll;
+      headX = -0.08 * pitchSign + followPitch * 0.65;
+      headY = followYaw * 0.75;
     } else if (emotion === "sad") {
-      headX = 0.14;
+      headX = -0.13 * pitchSign + followPitch * 0.5;
       headZ = -0.05;
     } else if (emotion === "surprised" || gesture === "surprised") {
-      headX = -0.08;
+      headX = 0.08 * pitchSign + followPitch;
     } else if (isListening) {
-      headZ = 0.07;
-      headX = 0.03;
+      headZ = 0.06 + followRoll;
+      headX = -0.02 * pitchSign + followPitch;
     }
 
     if (isSpeaking && !isHidingFace) {
-      headX += Math.sin(t * 5.2) * 0.04 * mouthOpen;
-      headY += Math.cos(t * 3.1) * 0.05;
+      headX += Math.sin(t * 5.2) * 0.035 * mouthOpen * pitchSign;
+      headY += Math.cos(t * 3.1) * 0.035;
     }
 
-    this.setBoneRotation("neck", headX * 0.35, headY * 0.35, headZ * 0.35, 9, dt);
-    this.setBoneRotation("head", headX * 0.7, headY * 0.7, headZ * 0.7, 9, dt);
+    this.setBoneRotation("neck", headX * 0.36, headY * 0.36, headZ * 0.36, 9, dt);
+    this.setBoneRotation("head", headX * 0.68, headY * 0.68, headZ * 0.68, 9, dt);
 
     // Anatomically verified, collision-free arm/shoulder poses (verified in VRM world-space!)
     const talkLift = isSpeaking ? Math.sin(t * 5.6) * 0.1 * mouthOpen * gi : 0;
@@ -1535,8 +1651,9 @@ export class MarinVrmScene {
     const tick = () => {
       if (this.disposed) return;
 
-      const dt = Math.min(this.clock.getDelta(), 0.05);
-      const t = this.clock.getElapsedTime();
+      this.timer.update();
+      const dt = Math.min(this.timer.getDelta(), 0.05);
+      const t = this.timer.getElapsed();
 
       if (this.vrm) {
         this.updateVrmExpressions(t, dt);
@@ -1607,6 +1724,7 @@ export class MarinVrmScene {
 
   public dispose(): void {
     this.disposed = true;
+    this.timer.dispose();
     cancelAnimationFrame(this.frameId);
     window.clearTimeout(this.frameId);
     this.controls.dispose();

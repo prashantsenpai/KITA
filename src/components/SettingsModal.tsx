@@ -46,7 +46,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
     let cancelled = false;
     setLoadingVoices(true);
     fetch("/api/voices")
-      .then((res) => res.json())
+      .then((res) => (res.ok ? res.json() : {}))
       .then((data: { voices?: VoiceOption[] }) => {
         if (!cancelled && Array.isArray(data.voices) && data.voices.length > 0) {
           setVoices(data.voices);
@@ -106,7 +106,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
           <section className="p-4 rounded-2xl bg-white border border-stone-200/80 space-y-3">
             <div className="flex items-center gap-4">
               <img
-                src="/assets/aistudio/WhatsApp_Image_2026-12-15_at_11.21.12_PM_dede53a9.jpeg"
+                src="assets/aistudio/WhatsApp_Image_2026-12-15_at_11.21.12_PM_dede53a9.jpeg"
                 alt="Marin Kitagawa character reference"
                 className="w-20 h-20 rounded-xl object-cover shrink-0 border border-rose-200"
               />

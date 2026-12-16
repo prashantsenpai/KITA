@@ -24,6 +24,8 @@ import {
 } from "lucide-react";
 import { usePWAInstall } from "../hooks/usePWAInstall";
 import type { AvatarEmotion, AvatarGesture } from "../types";
+import heroRoomImg from "../assets/images/cute_marin_hero_room_1797361913814.jpg";
+import devicesImg from "../assets/images/cute_devices_pastel_1797361915128.jpg";
 
 interface ShowcaseLandingProps {
   onLaunchApp: (preset?: {
@@ -113,10 +115,12 @@ const CUTE_MOODS: CuteMood[] = [
   },
 ];
 
-const HERO_ROOM_IMG = "/src/assets/images/cute_marin_hero_room_1797361913814.jpg";
-const DEVICES_IMG = "/src/assets/images/cute_devices_pastel_1797361915128.jpg";
+const HERO_ROOM_IMG = heroRoomImg;
+const DEVICES_IMG = devicesImg;
 const MARIN_PORTRAIT =
-  "/assets/aistudio/WhatsApp_Image_2026-12-15_at_11.21.12_PM_dede53a9.jpeg";
+  "assets/aistudio/WhatsApp_Image_2026-12-15_at_11.21.12_PM_dede53a9.jpeg";
+const HOSTED_BACKEND_URL =
+  "https://ais-pre-k2agg2sd4tsv45hqpdsseq-603667951743.asia-east1.run.app";
 
 const EASE_SOFT: [number, number, number, number] = [0.22, 1, 0.36, 1];
 
@@ -145,16 +149,25 @@ export const ShowcaseLanding: React.FC<ShowcaseLandingProps> = ({
     [activeMoodId]
   );
 
+  const isStaticPagesHost =
+    typeof window !== "undefined" &&
+    window.location.hostname.endsWith("github.io");
+
   const shareableBaseUrl = useMemo(() => {
     if (typeof window !== "undefined") {
+      if (isStaticPagesHost) {
+        return HOSTED_BACKEND_URL;
+      }
       const origin = window.location.origin;
       if (origin.includes("https://ais-dev-")) {
         return origin.replace("https://ais-dev-", "https://ais-pre-");
       }
       return origin;
     }
-    return "https://ais-pre-k2agg2sd4tsv45hqpdsseq-603667951743.asia-east1.run.app";
-  }, []);
+    return HOSTED_BACKEND_URL;
+  }, [isStaticPagesHost]);
+
+  const downloadApiOrigin = isStaticPagesHost ? HOSTED_BACKEND_URL : "";
 
   const isPrivatePreviewOrigin =
     typeof window !== "undefined" &&
@@ -162,18 +175,18 @@ export const ShowcaseLanding: React.FC<ShowcaseLandingProps> = ({
 
   const windowsZipUrl = useMemo(
     () =>
-      `/api/download/windows-app.zip?appUrl=${encodeURIComponent(
+      `${downloadApiOrigin}/api/download/windows-app.zip?appUrl=${encodeURIComponent(
         shareableBaseUrl
       )}`,
-    [shareableBaseUrl]
+    [downloadApiOrigin, shareableBaseUrl]
   );
 
   const androidZipUrl = useMemo(
     () =>
-      `/api/download/android-project.zip?appUrl=${encodeURIComponent(
+      `${downloadApiOrigin}/api/download/android-project.zip?appUrl=${encodeURIComponent(
         shareableBaseUrl
       )}`,
-    [shareableBaseUrl]
+    [downloadApiOrigin, shareableBaseUrl]
   );
 
   const scrollToSection = (

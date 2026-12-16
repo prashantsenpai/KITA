@@ -85,6 +85,11 @@ export function useMarinLive({
 
   const mouthOpenRef = useRef(0);
   const vowelWeightsRef = useRef<VowelWeights>({ aa: 0, ih: 0, ou: 0, ee: 0, oh: 0 });
+  const faceLookTargetRef = useRef<{ x: number; y: number; active: boolean }>({
+    x: 0,
+    y: 0,
+    active: false,
+  });
   const videoRef = useRef<HTMLVideoElement | null>(null);
 
   const wsRef = useRef<WebSocket | null>(null);
@@ -99,12 +104,16 @@ export function useMarinLive({
   const videoIntervalRef = useRef<number | null>(null);
   const offscreenCanvasRef = useRef<HTMLCanvasElement | null>(null);
   const motionCanvasRef = useRef<HTMLCanvasElement | null>(null);
+  const faceTrackCanvasRef = useRef<HTMLCanvasElement | null>(null);
+  const prevFaceFrameRef = useRef<Uint8ClampedArray | null>(null);
   const prevMotionFrameRef = useRef<Uint8ClampedArray | null>(null);
   const lastVisionTriggerRef = useRef(0);
   const consecutiveWaveFramesRef = useRef(0);
+  const greetedCameraRef = useRef(false);
   const visionInFlightRef = useRef(false);
   const gestureTimeoutRef = useRef<number | null>(null);
   const lipSyncRafRef = useRef(0);
+  const isMountedRef = useRef(true);
 
   const inputTranscriptBufRef = useRef("");
   const outputTranscriptBufRef = useRef("");
@@ -120,6 +129,10 @@ export function useMarinLive({
   micActiveRef.current = micActive;
   const isSpeakingRef = useRef(isSpeaking);
   isSpeakingRef.current = isSpeaking;
+  const connectionStateRef = useRef(connectionState);
+  connectionStateRef.current = connectionState;
+  const facingModeRef = useRef(facingMode);
+  facingModeRef.current = facingMode;
 
   const triggerGesture = useCallback(
     (nextGesture: AvatarGesture, nextEmotion?: AvatarEmotion, durationMs = 3600) => {
@@ -208,7 +221,7 @@ export function useMarinLive({
               existingFacts: memoryNotesRef.current.map((n) => n.fact),
             }),
           })
-            .then((r) => r.json())
+            .then((r) => (r.ok ? r.json() : { facts: [] }))
             .then((data: { facts?: string[] }) => {
               if (data.facts && data.facts.length > 0) {
                 onAddMemoryFacts(data.facts);
@@ -220,7 +233,7 @@ export function useMarinLive({
         }
       }
     },
-    [onAddMessage, onAddMemoryFacts]
+    [onAddMessage, onAddMemoryFacts, triggerGesture]
   );
 
   const playPcm24kChunk = useCallback((base64Data: string) => {
@@ -284,23 +297,27 @@ export function useMarinLive({
           sumSq += s * s;
         }
         const rms = Math.sqrt(sumSq / timeData.length);
-        const gated = Math.max(0, rms - 0.015);
+        const gated = Math.max(0, rms - 0.006);
         const targetOpen =
-          gated > 0 ? Math.min(1, Math.pow(gated * 7.8, 0.78)) : 0;
+          gated > 0 ? Math.min(1, Math.pow(gated * 13.5, 0.65)) : 0;
 
         mouthOpenRef.current =
           targetOpen > mouthOpenRef.current
-            ? mouthOpenRef.current * 0.38 + targetOpen * 0.62
-            : mouthOpenRef.current * 0.58 + targetOpen * 0.42;
+            ? mouthOpenRef.current * 0.3 + targetOpen * 0.7
+            : mouthOpenRef.current * 0.54 + targetOpen * 0.46;
 
-        if (mouthOpenRef.current < 0.025) {
+        if (targetOpen === 0 && mouthOpenRef.current < 0.014) {
+          mouthOpenRef.current = 0;
+        }
+
+        if (mouthOpenRef.current < 0.02) {
           const prev = vowelWeightsRef.current;
           vowelWeightsRef.current = {
-            aa: prev.aa * 0.5,
-            ih: prev.ih * 0.5,
-            ou: prev.ou * 0.5,
-            ee: prev.ee * 0.5,
-            oh: prev.oh * 0.5,
+            aa: prev.aa * 0.45,
+            ih: prev.ih * 0.45,
+            ou: prev.ou * 0.45,
+            ee: prev.ee * 0.45,
+            oh: prev.oh * 0.45,
           };
         } else {
           analyser.getByteFrequencyData(freqData);
@@ -309,32 +326,40 @@ export function useMarinLive({
           const bFront = avgBand(29, 62);  // ~1360-2905 Hz
           const bBright = avgBand(63, 96); // ~2950-4500 Hz
 
-          const rawAa = Math.max(0.08, bMid * 1.45 - bFront * 0.18);
-          const rawOh = Math.max(0.04, bLow * 0.85 + bMid * 0.45 - bBright * 0.2);
-          const rawOu = Math.max(0.02, bLow * 1.15 - bMid * 0.25);
-          const rawEe = Math.max(0.02, bFront * 1.15 - bLow * 0.2);
-          const rawIh = Math.max(0.02, bBright * 0.9 + bFront * 0.45 - bMid * 0.25);
+          // Winner-take-most sharpened formants so each syllable forms a distinct, clearly visible vowel
+          const sAa = Math.pow(Math.max(0.05, bMid * 1.55 - bFront * 0.14), 2.1);
+          const sOh = Math.pow(Math.max(0.02, bLow * 0.9 + bMid * 0.45 - bBright * 0.18), 2.1);
+          const sOu = Math.pow(Math.max(0.01, bLow * 1.2 - bMid * 0.2), 2.1);
+          const sEe = Math.pow(Math.max(0.01, bFront * 1.2 - bLow * 0.18), 2.1);
+          const sIh = Math.pow(Math.max(0.01, bBright * 0.95 + bFront * 0.42 - bMid * 0.2), 2.1);
 
-          const total = rawAa + rawOh + rawOu + rawEe + rawIh || 1;
+          const maxS = Math.max(sAa, sOh, sOu, sEe, sIh, 0.0001);
+          // Ensure jaw opens cleanly (aa >= 0.42) on voiced energy while dominant viseme peaks near 0.9
+          const normAa = Math.max(0.42, (sAa / maxS) * 0.95);
+          const normOh = (sOh / maxS) * 0.85;
+          const normOu = (sOu / maxS) * 0.72;
+          const normEe = (sEe / maxS) * 0.78;
+          const normIh = (sIh / maxS) * 0.65;
+
           const prev = vowelWeightsRef.current;
           vowelWeightsRef.current = {
-            aa: prev.aa * 0.45 + (rawAa / total) * 0.55,
-            oh: prev.oh * 0.45 + (rawOh / total) * 0.55,
-            ou: prev.ou * 0.45 + (rawOu / total) * 0.55,
-            ee: prev.ee * 0.45 + (rawEe / total) * 0.55,
-            ih: prev.ih * 0.45 + (rawIh / total) * 0.55,
+            aa: prev.aa * 0.35 + normAa * 0.65,
+            oh: prev.oh * 0.35 + normOh * 0.65,
+            ou: prev.ou * 0.35 + normOu * 0.65,
+            ee: prev.ee * 0.35 + normEe * 0.65,
+            ih: prev.ih * 0.35 + normIh * 0.65,
           };
         }
       } else {
-        mouthOpenRef.current *= 0.52;
+        mouthOpenRef.current *= 0.48;
         if (mouthOpenRef.current < 0.01) mouthOpenRef.current = 0;
         const prev = vowelWeightsRef.current;
         vowelWeightsRef.current = {
-          aa: prev.aa < 0.01 ? 0 : prev.aa * 0.5,
-          ih: prev.ih < 0.01 ? 0 : prev.ih * 0.5,
-          ou: prev.ou < 0.01 ? 0 : prev.ou * 0.5,
-          ee: prev.ee < 0.01 ? 0 : prev.ee * 0.5,
-          oh: prev.oh < 0.01 ? 0 : prev.oh * 0.5,
+          aa: prev.aa < 0.01 ? 0 : prev.aa * 0.45,
+          ih: prev.ih < 0.01 ? 0 : prev.ih * 0.45,
+          ou: prev.ou < 0.01 ? 0 : prev.ou * 0.45,
+          ee: prev.ee < 0.01 ? 0 : prev.ee * 0.45,
+          oh: prev.oh < 0.01 ? 0 : prev.oh * 0.45,
         };
       }
       lipSyncRafRef.current = requestAnimationFrame(loop);
@@ -342,7 +367,7 @@ export function useMarinLive({
     lipSyncRafRef.current = requestAnimationFrame(loop);
   }, []);
 
-  const disconnectLive = useCallback(() => {
+  const cleanupLiveResources = useCallback(() => {
     if (processorRef.current) {
       processorRef.current.disconnect();
       processorRef.current.onaudioprocess = null;
@@ -364,14 +389,23 @@ export function useMarinLive({
       analyserRef.current = null;
     }
     if (wsRef.current) {
-      wsRef.current.close();
+      const ws = wsRef.current;
       wsRef.current = null;
+      try {
+        ws.close();
+      } catch {
+        // ignore
+      }
     }
     commitPendingTranscripts("both");
     setMicActive(false);
+  }, [commitPendingTranscripts, stopOutputPlayback]);
+
+  const disconnectLive = useCallback(() => {
+    cleanupLiveResources();
     setConnectionState("idle");
     setLiveSubtitle("");
-  }, [commitPendingTranscripts, stopOutputPlayback]);
+  }, [cleanupLiveResources]);
 
   const connectLive = useCallback(async () => {
     if (connectionState === "connecting" || connectionState === "connected") {
@@ -390,6 +424,10 @@ export function useMarinLive({
           autoGainControl: true,
         },
       });
+      if (!isMountedRef.current) {
+        stream.getTracks().forEach((t) => t.stop());
+        return;
+      }
       micStreamRef.current = stream;
 
       // Setup 24kHz Output AudioContext + Analyser + gentle warmth/softening EQ
@@ -510,7 +548,7 @@ export function useMarinLive({
             const detected = detectEmotionFromText(currentText);
             setEmotion(detected);
             const detectedGesture = detectGestureFromText(currentText, "marin");
-            if (detectedGesture === "hide_face" || detectedGesture === "wave") {
+            if (detectedGesture === "hide_face") {
               triggerGesture(detectedGesture, detected, 3400);
             }
           } else if (msg.type === "interrupted") {
@@ -522,6 +560,7 @@ export function useMarinLive({
           } else if (msg.type === "error") {
             setErrorMessage(msg.message || "Live connection error.");
             setConnectionState("error");
+            cleanupLiveResources();
           } else if (msg.type === "closed") {
             disconnectLive();
           }
@@ -533,6 +572,7 @@ export function useMarinLive({
       ws.onerror = () => {
         setErrorMessage("WebSocket connection to Marin failed.");
         setConnectionState("error");
+        cleanupLiveResources();
       };
 
       ws.onclose = () => {
@@ -547,15 +587,17 @@ export function useMarinLive({
           : "Microphone permission is required for live voice chat.";
       setErrorMessage(msg);
       setConnectionState("error");
-      disconnectLive();
+      cleanupLiveResources();
     }
   }, [
+    cleanupLiveResources,
     commitPendingTranscripts,
     connectionState,
     disconnectLive,
     playPcm24kChunk,
     startLipSyncLoop,
     stopOutputPlayback,
+    triggerGesture,
   ]);
 
   const toggleMicMute = useCallback(() => {
@@ -587,7 +629,10 @@ export function useMarinLive({
       videoRef.current.srcObject = null;
     }
     prevMotionFrameRef.current = null;
+    prevFaceFrameRef.current = null;
     consecutiveWaveFramesRef.current = 0;
+    greetedCameraRef.current = false;
+    faceLookTargetRef.current = { x: 0, y: 0, active: false };
     setCameraActive(false);
   }, []);
 
@@ -710,8 +755,13 @@ export function useMarinLive({
           },
           audio: false,
         });
+        if (!isMountedRef.current) {
+          stream.getTracks().forEach((t) => t.stop());
+          return;
+        }
         cameraStreamRef.current = stream;
         prevMotionFrameRef.current = null;
+        prevFaceFrameRef.current = null;
         if (videoRef.current) {
           videoRef.current.srcObject = stream;
           await videoRef.current.play().catch(() => {});
@@ -753,10 +803,146 @@ export function useMarinLive({
     }
   }, [cameraActive]);
 
+  // Real-time 15 FPS face-position tracking so Marin's eyes and head follow the user on camera
+  useEffect(() => {
+    if (!cameraActive) {
+      faceLookTargetRef.current = { x: 0, y: 0, active: false };
+      return;
+    }
+
+    type NativeFaceDetector = {
+      detect: (source: HTMLVideoElement) => Promise<Array<{ boundingBox: DOMRectReadOnly }>>;
+    };
+    const FaceDetectorCtor = (
+      window as unknown as {
+        FaceDetector?: new (opts: { fastMode?: boolean; maxDetectedFaces?: number }) => NativeFaceDetector;
+      }
+    ).FaceDetector;
+    const detector = FaceDetectorCtor
+      ? new FaceDetectorCtor({ fastMode: true, maxDetectedFaces: 1 })
+      : null;
+
+    if (!faceTrackCanvasRef.current) {
+      faceTrackCanvasRef.current = document.createElement("canvas");
+      faceTrackCanvasRef.current.width = 48;
+      faceTrackCanvasRef.current.height = 36;
+    }
+    const ctx = faceTrackCanvasRef.current.getContext("2d", { willReadFrequently: true });
+
+    let cancelled = false;
+    let rafId = 0;
+    let lastTick = 0;
+    let detecting = false;
+
+    const updateSmoothedLook = (rawU: number, rawV: number) => {
+      const isMirrored = facingModeRef.current === "user";
+      const screenU = isMirrored ? 1 - rawU : rawU;
+      const targetX = Math.max(-0.95, Math.min(0.95, (screenU - 0.5) * 2.1));
+      const targetY = Math.max(-0.9, Math.min(0.9, (0.44 - rawV) * 2.1));
+
+      const prev = faceLookTargetRef.current;
+      const nx = prev.active ? prev.x * 0.72 + targetX * 0.28 : targetX;
+      const ny = prev.active ? prev.y * 0.72 + targetY * 0.28 : targetY;
+      faceLookTargetRef.current = { x: nx, y: ny, active: true };
+    };
+
+    const tick = (now: number) => {
+      if (cancelled) return;
+      rafId = requestAnimationFrame(tick);
+      if (now - lastTick < 66 || detecting) return;
+      lastTick = now;
+
+      const video = videoRef.current;
+      if (!video || video.readyState < 2 || video.videoWidth === 0) return;
+
+      if (detector) {
+        detecting = true;
+        detector
+          .detect(video)
+          .then((faces) => {
+            if (cancelled) return;
+            if (faces.length > 0) {
+              const b = faces[0].boundingBox;
+              const u = (b.x + b.width * 0.5) / video.videoWidth;
+              const v = (b.y + b.height * 0.45) / video.videoHeight;
+              updateSmoothedLook(u, v);
+            }
+          })
+          .catch(() => {
+            // ignore occasional frame detection error
+          })
+          .finally(() => {
+            detecting = false;
+          });
+        return;
+      }
+
+      if (!ctx) return;
+      const W = 48;
+      const H = 36;
+      ctx.drawImage(video, 0, 0, W, H);
+      const curr = ctx.getImageData(0, 0, W, H).data;
+      const prev = prevFaceFrameRef.current;
+
+      let sumW = 0;
+      let sumX = 0;
+      let sumY = 0;
+
+      for (let y = 0; y < H - 4; y++) {
+        const yBias = 1.35 - (y / H) * 0.65;
+        for (let x = 0; x < W; x++) {
+          const idx = (y * W + x) * 4;
+          const r = curr[idx];
+          const g = curr[idx + 1];
+          const b = curr[idx + 2];
+
+          const luma = 0.299 * r + 0.587 * g + 0.114 * b;
+          const cb = 128 - 0.168736 * r - 0.331264 * g + 0.5 * b;
+          const cr = 128 + 0.5 * r - 0.418688 * g - 0.081312 * b;
+          const isSkin =
+            luma > 42 &&
+            cb >= 76 &&
+            cb <= 130 &&
+            cr >= 132 &&
+            cr <= 178 &&
+            r > b;
+
+          let motionBoost = 0;
+          if (prev) {
+            const diff =
+              Math.abs(r - prev[idx]) +
+              Math.abs(g - prev[idx + 1]) +
+              Math.abs(b - prev[idx + 2]);
+            if (diff > 42) motionBoost = 0.9;
+          }
+
+          if (isSkin || motionBoost > 0) {
+            const w = ((isSkin ? 1.5 : 0) + motionBoost) * yBias;
+            sumW += w;
+            sumX += x * w;
+            sumY += y * w;
+          }
+        }
+      }
+      prevFaceFrameRef.current = new Uint8ClampedArray(curr);
+
+      if (sumW > 18) {
+        updateSmoothedLook(sumX / (sumW * W), sumY / (sumW * H));
+      }
+    };
+
+    rafId = requestAnimationFrame(tick);
+    return () => {
+      cancelled = true;
+      cancelAnimationFrame(rafId);
+      faceLookTargetRef.current = { x: 0, y: 0, active: false };
+    };
+  }, [cameraActive]);
+
   // Real-time Camera Vision Loop:
-  // 1) Greets/reacts as soon as camera turns on
-  // 2) Streams 1 FPS frames when Live WS is active AND watches for hand-waves/gestures
-  // 3) Runs motion-triggered /api/vision-react even if voice call isn't started yet!
+  // 1) Greets once shortly after camera turns on
+  // 2) Streams 1 FPS frames when Live WS is active AND watches for clear hand-waves
+  // 3) Runs motion-triggered /api/vision-react even if voice call isn't started yet
   useEffect(() => {
     if (videoIntervalRef.current) {
       window.clearInterval(videoIntervalRef.current);
@@ -769,26 +955,33 @@ export function useMarinLive({
 
     consecutiveWaveFramesRef.current = 0;
 
-    // Brief initial greeting shortly after camera opens
-    const initialTimer = window.setTimeout(() => {
-      const base64 = captureCameraFrameBase64();
-      measureCameraMotion();
-      if (!base64) return;
-      lastVisionTriggerRef.current = Date.now();
+    let initialTimer: number | null = null;
+    if (!greetedCameraRef.current) {
+      greetedCameraRef.current = true;
+      initialTimer = window.setTimeout(() => {
+        const base64 = captureCameraFrameBase64();
+        measureCameraMotion();
+        if (!base64) return;
+        lastVisionTriggerRef.current = Date.now();
 
-      const ws = wsRef.current;
-      if (ws && ws.readyState === WebSocket.OPEN && connectionState === "connected") {
-        ws.send(JSON.stringify({ type: "video", data: base64 }));
-        ws.send(
-          JSON.stringify({
-            type: "text",
-            text: "[Camera just turned on. Greet briefly in 1 short sentence if you see the user; wave if they wave.]",
-          })
-        );
-      } else {
-        triggerPassiveVisionReaction(base64, "camera_opened");
-      }
-    }, 550);
+        const ws = wsRef.current;
+        if (
+          ws &&
+          ws.readyState === WebSocket.OPEN &&
+          connectionStateRef.current === "connected"
+        ) {
+          ws.send(JSON.stringify({ type: "video", data: base64 }));
+          ws.send(
+            JSON.stringify({
+              type: "text",
+              text: "[Camera just turned on. Greet briefly in 1 short sentence if you see the user; wave if they wave.]",
+            })
+          );
+        } else {
+          triggerPassiveVisionReaction(base64, "camera_opened");
+        }
+      }, 550);
+    }
 
     videoIntervalRef.current = window.setInterval(() => {
       const base64 = captureCameraFrameBase64();
@@ -803,7 +996,11 @@ export function useMarinLive({
       }
 
       const ws = wsRef.current;
-      if (ws && ws.readyState === WebSocket.OPEN && connectionState === "connected") {
+      if (
+        ws &&
+        ws.readyState === WebSocket.OPEN &&
+        connectionStateRef.current === "connected"
+      ) {
         // Keep streaming silent 1 FPS frames for visual context without prompting speech
         ws.send(JSON.stringify({ type: "video", data: base64 }));
 
@@ -833,7 +1030,7 @@ export function useMarinLive({
     }, 1000);
 
     return () => {
-      window.clearTimeout(initialTimer);
+      if (initialTimer) window.clearTimeout(initialTimer);
       consecutiveWaveFramesRef.current = 0;
       if (videoIntervalRef.current) {
         window.clearInterval(videoIntervalRef.current);
@@ -843,7 +1040,6 @@ export function useMarinLive({
   }, [
     cameraActive,
     captureCameraFrameBase64,
-    connectionState,
     measureCameraMotion,
     settings.cameraAutoStream,
     triggerPassiveVisionReaction,
@@ -919,13 +1115,23 @@ export function useMarinLive({
             })),
           }),
         });
-        const data = (await res.json()) as {
+        const rawBody = await res.text();
+        let data: {
           reply?: string;
           emotion?: AvatarEmotion;
           gesture?: AvatarGesture;
           memoryFact?: string;
           error?: string;
-        };
+        } = {};
+        if (rawBody) {
+          try {
+            data = JSON.parse(rawBody) as typeof data;
+          } catch {
+            if (!res.ok) {
+              throw new Error("Marin had a temporary connection hiccup. Please try again.");
+            }
+          }
+        }
 
         if (!res.ok) {
           throw new Error(data.error || "Failed to chat with Marin.");
@@ -972,9 +1178,20 @@ export function useMarinLive({
     ]
   );
 
+  // Auto-clear stale subtitle 5.5s after speaking/typing stops
+  useEffect(() => {
+    if (!liveSubtitle || isSpeaking || isTypingReply) return;
+    const timer = window.setTimeout(() => {
+      setLiveSubtitle("");
+    }, 5500);
+    return () => window.clearTimeout(timer);
+  }, [liveSubtitle, isSpeaking, isTypingReply]);
+
   // Cleanup on unmount
   useEffect(() => {
+    isMountedRef.current = true;
     return () => {
+      isMountedRef.current = false;
       if (gestureTimeoutRef.current) {
         window.clearTimeout(gestureTimeoutRef.current);
       }
@@ -999,6 +1216,7 @@ export function useMarinLive({
     setErrorMessage,
     mouthOpenRef,
     vowelWeightsRef,
+    faceLookTargetRef,
     videoRef,
     connectLive,
     disconnectLive,

@@ -134,7 +134,7 @@ function CompanionExperience({
   const [settingsOpen, setSettingsOpen] = useState(false);
   const [moodBarOpen, setMoodBarOpen] = useState(false);
   const [hudHidden, setHudHidden] = useState(false);
-  const [modelUrl, setModelUrl] = useState("/models/marin_kitagawa.vrm");
+  const [modelUrl, setModelUrl] = useState("models/marin_kitagawa.vrm");
   const [customModelName, setCustomModelName] = useState<string | null>(null);
   const [resetCameraSignal, setResetCameraSignal] = useState(0);
 
@@ -150,10 +150,18 @@ function CompanionExperience({
   const handleResetDefaultModel = useCallback(() => {
     setModelUrl((prev) => {
       if (prev.startsWith("blob:")) URL.revokeObjectURL(prev);
-      return "/models/marin_kitagawa.vrm";
+      return "models/marin_kitagawa.vrm";
     });
     setCustomModelName(null);
   }, []);
+
+  useEffect(() => {
+    return () => {
+      if (modelUrl.startsWith("blob:")) {
+        URL.revokeObjectURL(modelUrl);
+      }
+    };
+  }, [modelUrl]);
 
   useEffect(() => {
     localStorage.setItem(SETTINGS_STORAGE_KEY, JSON.stringify(settings));
@@ -212,6 +220,7 @@ function CompanionExperience({
     setErrorMessage,
     mouthOpenRef,
     vowelWeightsRef,
+    faceLookTargetRef,
     videoRef,
     connectLive,
     disconnectLive,
@@ -276,6 +285,7 @@ function CompanionExperience({
         gesture={gesture}
         mouthOpenRef={mouthOpenRef}
         vowelWeightsRef={vowelWeightsRef}
+        faceLookTargetRef={faceLookTargetRef}
         isSpeaking={isSpeaking}
         isListening={isLiveConnected && micActive && !isSpeaking}
         gestureIntensity={settings.gestureIntensity}
@@ -287,7 +297,7 @@ function CompanionExperience({
       <header className="fixed top-0 inset-x-0 z-20 flex items-center justify-between px-4 py-2.5 pointer-events-none">
         <div className="pointer-events-auto flex items-center gap-2.5 bg-[#1B1822]/88 text-[#FAF7F2] px-3.5 py-1.5 rounded-2xl shadow-lg border border-white/10">
           <img
-            src="/assets/aistudio/WhatsApp_Image_2026-12-15_at_11.21.12_PM_dede53a9.jpeg"
+            src="assets/aistudio/WhatsApp_Image_2026-12-15_at_11.21.12_PM_dede53a9.jpeg"
             alt="Marin Kitagawa"
             className="w-7 h-7 rounded-full object-cover border border-rose-300/60 shrink-0"
           />
@@ -614,7 +624,9 @@ export default function App() {
       if (preset) setLaunchPreset(preset);
       setViewMode("companion");
       if (typeof window !== "undefined") {
-        window.history.replaceState(null, "", "/?app=1");
+        const url = new URL(window.location.href);
+        url.searchParams.set("app", "1");
+        window.history.replaceState(null, "", url.toString());
         window.scrollTo({ top: 0 });
       }
     },
@@ -624,7 +636,9 @@ export default function App() {
   const handleBackToShowcase = useCallback(() => {
     setViewMode("showcase");
     if (typeof window !== "undefined") {
-      window.history.replaceState(null, "", "/");
+      const url = new URL(window.location.href);
+      url.searchParams.delete("app");
+      window.history.replaceState(null, "", url.toString());
       window.scrollTo({ top: 0 });
     }
   }, []);
