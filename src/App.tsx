@@ -1,5 +1,4 @@
-import React, { useCallback, useEffect, useRef, useState } from "react";
-import { onAuthStateChanged, signOut, type User } from "firebase/auth";
+import React, { useCallback, useEffect, useState } from "react";
 import {
   ArrowLeft,
   Camera,
@@ -21,20 +20,8 @@ import cuteLogoImg from "./assets/images/kita_cute_logo_1797429980785.jpg";
 import { MarinCanvas } from "./avatar/MarinCanvas";
 import { ChatDrawer } from "./components/ChatDrawer";
 import { ErrorBoundary } from "./components/ErrorBoundary";
-import { GoogleLoginGate } from "./components/GoogleLoginGate";
 import { SettingsModal } from "./components/SettingsModal";
 import { ShowcaseLanding } from "./components/ShowcaseLanding";
-import {
-  auth,
-  clearAllMemoriesBackup,
-  clearChatHistoryBackup,
-  deleteMemoryFactBackup,
-  loadCloudBackup,
-  saveChatMessageBackup,
-  saveMemoryFactBackup,
-  saveSettingsBackup,
-  upsertUserProfile,
-} from "./firebase";
 import { useMarinLive } from "./hooks/useMarinLive";
 import { usePWAInstall } from "./hooks/usePWAInstall";
 import type {
@@ -59,23 +46,6 @@ const DEFAULT_SETTINGS: CompanionSettings = {
   sceneTheme: "bedroom",
   gestureIntensity: 1.0,
 };
-
-function createWelcomeMessage(): ChatMessage {
-  return {
-    id: "welcome-1",
-    role: "marin",
-    text: "Heyyy! I'm so happy you're here~ Tap the voice button whenever you wanna talk, or turn on your camera and show me what you're up to!",
-    timestamp: Date.now(),
-    emotion: "happy",
-  };
-}
-
-function formatSyncTime(): string {
-  return new Date().toLocaleTimeString([], {
-    hour: "2-digit",
-    minute: "2-digit",
-  });
-}
 
 function loadJson<T>(key: string, fallback: T): T {
   try {
@@ -134,42 +104,33 @@ interface CompanionExperienceProps {
   initialPreset?: { emotion?: AvatarEmotion; gesture?: AvatarGesture } | null;
   onClearPreset?: () => void;
   onBackToShowcase: () => void;
-  settings: CompanionSettings;
-  onUpdateSettings: (patch: Partial<CompanionSettings>) => void;
-  memoryNotes: MemoryNote[];
-  onAddMemoryFacts: (facts: string[]) => void;
-  onDeleteMemoryNote: (id: string) => void;
-  onClearMemory: () => void;
-  messages: ChatMessage[];
-  onAddMessage: (msg: ChatMessage) => void;
-  onClearChat: () => void;
-  userEmail: string | null;
-  backupStatus: "idle" | "syncing" | "synced" | "error";
-  lastBackupTime: string | null;
-  onBackupNow: () => void;
-  onSignOut: () => void;
 }
 
 function CompanionExperience({
   initialPreset,
   onClearPreset,
   onBackToShowcase,
-  settings,
-  onUpdateSettings,
-  memoryNotes,
-  onAddMemoryFacts,
-  onDeleteMemoryNote,
-  onClearMemory,
-  messages,
-  onAddMessage,
-  onClearChat,
-  userEmail,
-  backupStatus,
-  lastBackupTime,
-  onBackupNow,
-  onSignOut,
 }: CompanionExperienceProps) {
   const { isInstallable, isInstalled, install } = usePWAInstall();
+  const [settings, setSettings] = useState<CompanionSettings>(() => loadSettings());
+
+  const [memoryNotes, setMemoryNotes] = useState<MemoryNote[]>(() =>
+    loadJson<MemoryNote[]>(MEMORY_STORAGE_KEY, [])
+  );
+
+  const [messages, setMessages] = useState<ChatMessage[]>(() => {
+    const saved = loadJson<ChatMessage[]>(CHAT_STORAGE_KEY, []);
+    if (saved.length > 0) return saved;
+    return [
+      {
+        id: "welcome-1",
+        role: "marin",
+        text: "Heyyy! I'm so happy you're here~ Tap the voice button whenever you wanna talk, or turn on your camera and show me what you're up to!",
+        timestamp: Date.now(),
+        emotion: "happy",
+      },
+    ];
+  });
 
   const [chatOpen, setChatOpen] = useState(false);
   const [settingsOpen, setSettingsOpen] = useState(false);
@@ -204,6 +165,47 @@ function CompanionExperience({
     };
   }, [modelUrl]);
 
+  useEffect(() => {
+    localStorage.setItem(SETTINGS_STORAGE_KEY, JSON.stringify(settings));
+  }, [settings]);
+
+  useEffect(() => {
+    localStorage.setItem(MEMORY_STORAGE_KEY, JSON.stringify(memoryNotes));
+  }, [memoryNotes]);
+
+  useEffect(() => {
+    if (settings.memoryEnabled) {
+      localStorage.setItem(CHAT_STORAGE_KEY, JSON.stringify(messages.slice(-60)));
+    }
+  }, [messages, settings.memoryEnabled]);
+
+  const handleUpdateSettings = useCallback((patch: Partial<CompanionSettings>) => {
+    setSettings((prev) => ({ ...prev, ...patch }));
+  }, []);
+
+  const handleAddMessage = useCallback((msg: ChatMessage) => {
+    setMessages((prev) => [...prev.slice(-79), msg]);
+  }, []);
+
+  const handleAddMemoryFacts = useCallback((facts: string[]) => {
+    setMemoryNotes((prev) => {
+      const existing = new Set(prev.map((n) => n.fact.toLowerCase()));
+      const additions: MemoryNote[] = [];
+      for (const f of facts) {
+        const clean = f.trim();
+        if (clean && !existing.has(clean.toLowerCase())) {
+          existing.add(clean.toLowerCase());
+          additions.push({
+            id: `mem-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+            fact: clean,
+            createdAt: new Date().toISOString(),
+          });
+        }
+      }
+      return [...prev, ...additions].slice(-30);
+    });
+  }, []);
+
   const {
     connectionState,
     micActive,
@@ -231,8 +233,8 @@ function CompanionExperience({
     settings,
     memoryNotes,
     messages,
-    onAddMessage,
-    onAddMemoryFacts,
+    onAddMessage: handleAddMessage,
+    onAddMemoryFacts: handleAddMemoryFacts,
   });
 
   // Apply gesture preset when launched from the showcase expression stage
@@ -578,19 +580,16 @@ function CompanionExperience({
         open={settingsOpen}
         onClose={() => setSettingsOpen(false)}
         settings={settings}
-        onUpdateSettings={onUpdateSettings}
+        onUpdateSettings={handleUpdateSettings}
         memoryNotes={memoryNotes}
-        onClearMemory={onClearMemory}
-        onDeleteMemoryNote={onDeleteMemoryNote}
-        onClearChat={onClearChat}
+        onClearMemory={() => setMemoryNotes([])}
+        onDeleteMemoryNote={(id) =>
+          setMemoryNotes((prev) => prev.filter((n) => n.id !== id))
+        }
+        onClearChat={() => setMessages([])}
         customModelName={customModelName}
         onUploadModelFile={handleUploadModelFile}
         onResetDefaultModel={handleResetDefaultModel}
-        userEmail={userEmail}
-        backupStatus={backupStatus}
-        lastBackupTime={lastBackupTime}
-        onBackupNow={onBackupNow}
-        onSignOut={onSignOut}
       />
     </div>
   );
@@ -612,7 +611,7 @@ function getInitialViewMode(): "showcase" | "companion" {
   return "showcase";
 }
 
-function AuthenticatedWorkspace({ user }: { user: User }) {
+function KitaApp() {
   const [viewMode, setViewMode] = useState<"showcase" | "companion">(() =>
     getInitialViewMode()
   );
@@ -620,283 +619,6 @@ function AuthenticatedWorkspace({ user }: { user: User }) {
     emotion?: AvatarEmotion;
     gesture?: AvatarGesture;
   } | null>(null);
-
-  const [settings, setSettings] = useState<CompanionSettings>(() => loadSettings());
-  const [memoryNotes, setMemoryNotes] = useState<MemoryNote[]>(() =>
-    loadJson<MemoryNote[]>(MEMORY_STORAGE_KEY, [])
-  );
-  const [messages, setMessages] = useState<ChatMessage[]>(() => {
-    const saved = loadJson<ChatMessage[]>(CHAT_STORAGE_KEY, []);
-    return saved.length > 0 ? saved : [createWelcomeMessage()];
-  });
-
-  const [backupStatus, setBackupStatus] = useState<
-    "idle" | "syncing" | "synced" | "error"
-  >("idle");
-  const [lastBackupTime, setLastBackupTime] = useState<string | null>(null);
-
-  const cloudHydratedRef = useRef(false);
-  const profileReadyRef = useRef(false);
-  const backupExistsRef = useRef(false);
-  const lastSyncedSettingsJsonRef = useRef<string>("");
-
-  const settingsRef = useRef(settings);
-  settingsRef.current = settings;
-  const memoryNotesRef = useRef(memoryNotes);
-  memoryNotesRef.current = memoryNotes;
-  const messagesRef = useRef(messages);
-  messagesRef.current = messages;
-
-  // Persist local cache as fast offline mirror
-  useEffect(() => {
-    localStorage.setItem(SETTINGS_STORAGE_KEY, JSON.stringify(settings));
-  }, [settings]);
-
-  useEffect(() => {
-    localStorage.setItem(MEMORY_STORAGE_KEY, JSON.stringify(memoryNotes));
-  }, [memoryNotes]);
-
-  useEffect(() => {
-    if (settings.memoryEnabled) {
-      localStorage.setItem(CHAT_STORAGE_KEY, JSON.stringify(messages.slice(-60)));
-    }
-  }, [messages, settings.memoryEnabled]);
-
-  // Initial Firestore profile bootstrap + cloud restore on sign-in
-  useEffect(() => {
-    let cancelled = false;
-    cloudHydratedRef.current = false;
-    profileReadyRef.current = false;
-    backupExistsRef.current = false;
-
-    async function hydrateCloud() {
-      setBackupStatus("syncing");
-      try {
-        await upsertUserProfile(user);
-        if (cancelled) return;
-        profileReadyRef.current = true;
-
-        const cloud = await loadCloudBackup(user.uid);
-        if (cancelled) return;
-        backupExistsRef.current = cloud.backupExists;
-
-        if (cloud.backupExists && cloud.settings) {
-          lastSyncedSettingsJsonRef.current = JSON.stringify(cloud.settings);
-          setSettings(cloud.settings);
-        } else {
-          const currentSettings = settingsRef.current;
-          await saveSettingsBackup(user.uid, currentSettings, false);
-          if (cancelled) return;
-          backupExistsRef.current = true;
-          lastSyncedSettingsJsonRef.current = JSON.stringify(currentSettings);
-        }
-
-        if (cloud.memories.length > 0) {
-          setMemoryNotes(cloud.memories);
-        } else if (memoryNotesRef.current.length > 0) {
-          for (const note of memoryNotesRef.current) {
-            await saveMemoryFactBackup(user.uid, note.fact, note.id);
-          }
-        }
-
-        if (cloud.messages.length > 0) {
-          setMessages(cloud.messages);
-        } else {
-          const localReal = messagesRef.current.filter(
-            (m) => m.id !== "welcome-1"
-          );
-          for (const msg of localReal.slice(-20)) {
-            await saveChatMessageBackup(user.uid, msg);
-          }
-        }
-
-        if (!cancelled) {
-          cloudHydratedRef.current = true;
-          setBackupStatus("synced");
-          setLastBackupTime(formatSyncTime());
-        }
-      } catch {
-        if (!cancelled) {
-          cloudHydratedRef.current = true;
-          setBackupStatus("error");
-        }
-      }
-    }
-
-    void hydrateCloud();
-    return () => {
-      cancelled = true;
-    };
-  }, [user]);
-
-  // Debounced cloud settings sync whenever preferences change
-  useEffect(() => {
-    if (!cloudHydratedRef.current || !profileReadyRef.current) return;
-    const serialized = JSON.stringify(settings);
-    if (serialized === lastSyncedSettingsJsonRef.current) return;
-
-    const timer = window.setTimeout(() => {
-      setBackupStatus("syncing");
-      void saveSettingsBackup(user.uid, settings, backupExistsRef.current)
-        .then(() => {
-          backupExistsRef.current = true;
-          lastSyncedSettingsJsonRef.current = serialized;
-          setBackupStatus("synced");
-          setLastBackupTime(formatSyncTime());
-        })
-        .catch(() => {
-          setBackupStatus("error");
-        });
-    }, 1100);
-
-    return () => window.clearTimeout(timer);
-  }, [settings, user.uid]);
-
-  const handleUpdateSettings = useCallback((patch: Partial<CompanionSettings>) => {
-    setSettings((prev) => ({ ...prev, ...patch }));
-  }, []);
-
-  const handleAddMessage = useCallback(
-    (msg: ChatMessage) => {
-      setMessages((prev) => [...prev.slice(-79), msg]);
-      if (
-        profileReadyRef.current &&
-        settingsRef.current.memoryEnabled &&
-        msg.id !== "welcome-1"
-      ) {
-        setBackupStatus("syncing");
-        void saveChatMessageBackup(user.uid, msg)
-          .then(() => {
-            setBackupStatus("synced");
-            setLastBackupTime(formatSyncTime());
-          })
-          .catch(() => {
-            setBackupStatus("error");
-          });
-      }
-    },
-    [user.uid]
-  );
-
-  const handleAddMemoryFacts = useCallback(
-    (facts: string[]) => {
-      const additions: MemoryNote[] = [];
-      setMemoryNotes((prev) => {
-        const existing = new Set(prev.map((n) => n.fact.toLowerCase()));
-        for (const f of facts) {
-          const clean = f.trim();
-          if (clean && !existing.has(clean.toLowerCase())) {
-            existing.add(clean.toLowerCase());
-            additions.push({
-              id: `mem_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
-              fact: clean,
-              createdAt: new Date().toISOString(),
-            });
-          }
-        }
-        return [...prev, ...additions].slice(-30);
-      });
-
-      if (profileReadyRef.current && additions.length > 0) {
-        setBackupStatus("syncing");
-        void Promise.all(
-          additions.map((n) => saveMemoryFactBackup(user.uid, n.fact, n.id))
-        )
-          .then(() => {
-            setBackupStatus("synced");
-            setLastBackupTime(formatSyncTime());
-          })
-          .catch(() => {
-            setBackupStatus("error");
-          });
-      }
-    },
-    [user.uid]
-  );
-
-  const handleDeleteMemoryNote = useCallback(
-    (id: string) => {
-      setMemoryNotes((prev) => prev.filter((n) => n.id !== id));
-      if (profileReadyRef.current) {
-        setBackupStatus("syncing");
-        void deleteMemoryFactBackup(user.uid, id)
-          .then(() => {
-            setBackupStatus("synced");
-            setLastBackupTime(formatSyncTime());
-          })
-          .catch(() => {
-            setBackupStatus("error");
-          });
-      }
-    },
-    [user.uid]
-  );
-
-  const handleClearMemory = useCallback(() => {
-    setMemoryNotes([]);
-    if (profileReadyRef.current) {
-      setBackupStatus("syncing");
-      void clearAllMemoriesBackup(user.uid)
-        .then(() => {
-          setBackupStatus("synced");
-          setLastBackupTime(formatSyncTime());
-        })
-        .catch(() => {
-          setBackupStatus("error");
-        });
-    }
-  }, [user.uid]);
-
-  const handleClearChat = useCallback(() => {
-    setMessages([]);
-    localStorage.removeItem(CHAT_STORAGE_KEY);
-    if (profileReadyRef.current) {
-      setBackupStatus("syncing");
-      void clearChatHistoryBackup(user.uid)
-        .then(() => {
-          setBackupStatus("synced");
-          setLastBackupTime(formatSyncTime());
-        })
-        .catch(() => {
-          setBackupStatus("error");
-        });
-    }
-  }, [user.uid]);
-
-  const handleBackupNow = useCallback(() => {
-    setBackupStatus("syncing");
-    void (async () => {
-      try {
-        await upsertUserProfile(user);
-        profileReadyRef.current = true;
-        await saveSettingsBackup(
-          user.uid,
-          settingsRef.current,
-          backupExistsRef.current
-        );
-        backupExistsRef.current = true;
-        lastSyncedSettingsJsonRef.current = JSON.stringify(settingsRef.current);
-
-        for (const note of memoryNotesRef.current) {
-          await saveMemoryFactBackup(user.uid, note.fact, note.id);
-        }
-        const realMsgs = messagesRef.current
-          .filter((m) => m.id !== "welcome-1")
-          .slice(-30);
-        for (const msg of realMsgs) {
-          await saveChatMessageBackup(user.uid, msg);
-        }
-        setBackupStatus("synced");
-        setLastBackupTime(formatSyncTime());
-      } catch {
-        setBackupStatus("error");
-      }
-    })();
-  }, [user]);
-
-  const handleSignOut = useCallback(() => {
-    void signOut(auth);
-  }, []);
 
   const handleLaunchCompanion = useCallback(
     (preset?: { emotion?: AvatarEmotion; gesture?: AvatarGesture }) => {
@@ -932,74 +654,17 @@ function AuthenticatedWorkspace({ user }: { user: User }) {
         initialPreset={launchPreset}
         onClearPreset={handleClearPreset}
         onBackToShowcase={handleBackToShowcase}
-        settings={settings}
-        onUpdateSettings={handleUpdateSettings}
-        memoryNotes={memoryNotes}
-        onAddMemoryFacts={handleAddMemoryFacts}
-        onDeleteMemoryNote={handleDeleteMemoryNote}
-        onClearMemory={handleClearMemory}
-        messages={messages}
-        onAddMessage={handleAddMessage}
-        onClearChat={handleClearChat}
-        userEmail={user.email}
-        backupStatus={backupStatus}
-        lastBackupTime={lastBackupTime}
-        onBackupNow={handleBackupNow}
-        onSignOut={handleSignOut}
       />
     );
   }
 
-  return (
-    <ShowcaseLanding
-      onLaunchApp={handleLaunchCompanion}
-      userEmail={user.email}
-      backupStatus={backupStatus}
-      lastBackupTime={lastBackupTime}
-      onBackupNow={handleBackupNow}
-      onSignOut={handleSignOut}
-    />
-  );
-}
-
-function AuthGate() {
-  const [user, setUser] = useState<User | null>(null);
-  const [authReady, setAuthReady] = useState(false);
-
-  useEffect(() => {
-    const unsubscribe = onAuthStateChanged(auth, (nextUser) => {
-      setUser(nextUser);
-      setAuthReady(true);
-    });
-    return () => unsubscribe();
-  }, []);
-
-  if (!authReady) {
-    return (
-      <div className="min-h-screen bg-[#FFF8F6] text-[#2D1F27] flex flex-col items-center justify-center p-6">
-        <img
-          src={cuteLogoImg}
-          alt="Kita Logo"
-          className="w-16 h-16 rounded-2xl object-cover border border-rose-200 shadow-sm animate-pulse"
-        />
-        <p className="mt-4 font-display text-sm font-semibold text-[#6B535E]">
-          Loading Kita...
-        </p>
-      </div>
-    );
-  }
-
-  if (!user) {
-    return <GoogleLoginGate />;
-  }
-
-  return <AuthenticatedWorkspace key={user.uid} user={user} />;
+  return <ShowcaseLanding onLaunchApp={handleLaunchCompanion} />;
 }
 
 export default function App() {
   return (
     <ErrorBoundary>
-      <AuthGate />
+      <KitaApp />
     </ErrorBoundary>
   );
 }

@@ -36,7 +36,7 @@ export class ErrorBoundary extends React.Component<
               Kita paused to recover
             </h1>
             <p className="mt-2 text-sm text-[#6B535E] leading-relaxed">
-              A temporary account or sync error occurred. Reload to reconnect cleanly.
+              A temporary display or audio error occurred. Reload to reconnect cleanly.
             </p>
             <button
               type="button"

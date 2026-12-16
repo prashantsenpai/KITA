@@ -10,17 +10,14 @@ import {
   ArrowRight,
   Camera,
   Check,
-  Cloud,
   Copy,
   Download,
   ExternalLink,
   Heart,
   Laptop,
-  LogOut,
   MessageCircleHeart,
   Mic,
   MoonStar,
-  RefreshCw,
   Smartphone,
   Sparkles,
   Volume2,
@@ -36,11 +33,6 @@ interface ShowcaseLandingProps {
     emotion?: AvatarEmotion;
     gesture?: AvatarGesture;
   }) => void;
-  userEmail?: string | null;
-  backupStatus?: "idle" | "syncing" | "synced" | "error";
-  lastBackupTime?: string | null;
-  onBackupNow?: () => void;
-  onSignOut?: () => void;
 }
 
 interface CuteMood {
@@ -135,11 +127,6 @@ const EASE_SOFT: [number, number, number, number] = [0.22, 1, 0.36, 1];
 
 export const ShowcaseLanding: React.FC<ShowcaseLandingProps> = ({
   onLaunchApp,
-  userEmail,
-  backupStatus = "idle",
-  lastBackupTime,
-  onBackupNow,
-  onSignOut,
 }) => {
   const prefersReducedMotion = useReducedMotion();
   const { isInstallable, isInstalled, isIOS, install } = usePWAInstall();
@@ -946,54 +933,8 @@ export const ShowcaseLanding: React.FC<ShowcaseLandingProps> = ({
               )}
             </div>
 
-            {/* Footer Note + Cloud Backup & PWABuilder */}
+            {/* Footer Note + PWABuilder */}
             <div className="mt-6 pt-5 border-t border-rose-100 flex flex-col gap-4">
-              {userEmail && (
-                <div className="flex flex-wrap items-center justify-between gap-3 rounded-2xl bg-[#FFF8F6] border border-rose-200/80 px-4 py-3">
-                  <div className="flex items-center gap-2.5 min-w-0">
-                    <Cloud className="w-4 h-4 text-[#E11D48] shrink-0" />
-                    <span className="text-xs font-medium text-[#2D1F27] truncate">
-                      {userEmail}
-                    </span>
-                    <span className="text-rose-300" aria-hidden="true">
-                      ·
-                    </span>
-                    <span className="text-xs text-[#6B535E] whitespace-nowrap">
-                      {backupStatus === "syncing"
-                        ? "Backing up..."
-                        : backupStatus === "error"
-                        ? "Backup retry needed"
-                        : lastBackupTime
-                        ? `Backed up ${lastBackupTime}`
-                        : "Cloud backup active"}
-                    </span>
-                  </div>
-                  <div className="flex items-center gap-2 shrink-0">
-                    {onBackupNow && (
-                      <button
-                        type="button"
-                        disabled={backupStatus === "syncing"}
-                        onClick={onBackupNow}
-                        className="min-h-[36px] px-3 py-1.5 rounded-xl bg-white border border-rose-200 hover:bg-[#FFF0EC] text-xs font-semibold text-[#2D1F27] transition-colors whitespace-nowrap inline-flex items-center gap-1.5"
-                      >
-                        <RefreshCw className="w-3.5 h-3.5 text-[#E11D48]" />
-                        <span>Backup Now</span>
-                      </button>
-                    )}
-                    {onSignOut && (
-                      <button
-                        type="button"
-                        onClick={onSignOut}
-                        className="min-h-[36px] px-3 py-1.5 rounded-xl bg-white border border-rose-200 hover:bg-[#FFF0EC] text-xs font-semibold text-[#6B535E] hover:text-[#2D1F27] transition-colors whitespace-nowrap inline-flex items-center gap-1.5"
-                      >
-                        <LogOut className="w-3.5 h-3.5" />
-                        <span>Sign Out</span>
-                      </button>
-                    )}
-                  </div>
-                </div>
-              )}
-
               <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
                 <p className="text-xs text-[#8C6D7B] leading-relaxed">
                   Online APK builder: copy app link and paste into PWABuilder to
